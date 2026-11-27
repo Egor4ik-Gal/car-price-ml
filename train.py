@@ -1,15 +1,23 @@
 import argparse
+import json
+import math
+from collections import Counter
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from uuid import uuid4
 
+import joblib
 import pandas as pd
 from sklearn.compose import ColumnTransformer
 from sklearn.dummy import DummyRegressor
 from sklearn.linear_model import Ridge
-from sklearn.model_selection import KFold, cross_val_score, train_test_split
+from sklearn.metrics import mean_absolute_error, r2_score, root_mean_squared_error
+from sklearn.model_selection import KFold, cross_validate, train_test_split
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import OneHotEncoder, StandardScaler
 
-from prepare_data import PROCESSED_CSV
+from predict import ARTIFACTS, RARE_MODEL_LIMIT, SCHEMA_VERSION
+from prepare_data import PROCESSED_CSV, UNKNOWN
 
 
 RANDOM_STATE = 42
@@ -18,13 +26,21 @@ N_SPLITS = 5
 NUMERIC_FEATURES = ["year", "mileage_km"]
 CATEGORICAL_FEATURES = ["brand", "model"]
 FEATURES = CATEGORICAL_FEATURES + NUMERIC_FEATURES
+EXTRA_FEATURES = {
+    "transmission": "коробка",
+    "fuel": "топливо",
+    "color": "цвет",
+    "accident": "ДТП",
+}
 TARGET = "price_usd"
+MIN_MAE_GAIN = 0.01
+MIN_FOLD_WINS = 3
 
 
-def make_ridge():
+def make_ridge(extra_features):
     preprocessor = ColumnTransformer([
         ("numeric", StandardScaler(), NUMERIC_FEATURES),
-        ("categorical", OneHotEncoder(handle_unknown="ignore"), CATEGORICAL_FEATURES),
+        ("categorical", OneHotEncoder(handle_unknown="ignore"), CATEGORICAL_FEATURES + extra_features),
     ])
     return Pipeline([
         ("preprocessor", preprocessor),
@@ -32,49 +48,253 @@ def make_ridge():
     ])
 
 
-def compare_models(data):
-    features = data[FEATURES]
-    prices = data[TARGET]
-    train_features, test_features, train_prices, _ = train_test_split(
-        features, prices, test_size=TEST_SIZE, random_state=RANDOM_STATE
+def measure(model, train, folds):
+    features = train.drop(columns=TARGET)
+    scores = cross_validate(
+        model, features, train[TARGET], cv=folds, error_score="raise",
+        scoring=["neg_mean_absolute_error", "neg_root_mean_squared_error", "r2"],
     )
-    if len(train_features) < N_SPLITS:
-        raise ValueError(f"Для кросс-валидации нужно не менее {N_SPLITS} обучающих строк")
+    # Возвращаю ошибкам положительный знак.
+    mae = -scores["test_neg_mean_absolute_error"]
+    rmse = -scores["test_neg_root_mean_squared_error"]
+    return mae, rmse.mean(), scores["test_r2"].mean()
 
-    # Сравниваю обе модели на одинаковых разбиениях.
-    splitter = KFold(n_splits=N_SPLITS, shuffle=True, random_state=RANDOM_STATE)
-    folds = list(splitter.split(train_features))
-    models = {
-        "Медиана": DummyRegressor(strategy="median"),
-        "Ridge": make_ridge(),
+
+def print_scores(name, scores, core_mae):
+    mae, rmse, r2 = scores
+    fold_values = []
+    for value in mae:
+        fold_values.append(f"{value:.2f}")
+    wins = count_wins(mae, core_mae)
+    gain = core_mae.mean() - mae.mean()
+    print(f"{name}: MAE [{', '.join(fold_values)}], {mae.mean():.2f} ± {mae.std():.2f} USD")
+    print(f"  RMSE {rmse:.2f}, R² {r2:.3f}, выигрыш к основе {gain:+.2f} USD ({wins}/{N_SPLITS})")
+
+
+def count_wins(mae, core_mae):
+    wins = 0
+    for error, core_error in zip(mae, core_mae):
+        if error < core_error:
+            wins += 1
+    return wins
+
+
+def has_gain(mae, core_mae):
+    gain = core_mae.mean() - mae.mean()
+    wins = count_wins(mae, core_mae)
+    return gain >= core_mae.mean() * MIN_MAE_GAIN and wins >= MIN_FOLD_WINS
+
+
+def print_group_mae(name, results):
+    count = len(results)
+    if count == 0:
+        print(f"{name}: 0 объявлений")
+    else:
+        mae = mean_absolute_error(results["actual"], results["prediction"])
+        print(f"{name}: {count} объявлений, MAE {mae:.2f} USD")
+
+
+def evaluate_test(model, train, test):
+    train_features = train.drop(columns=TARGET)
+    test_features = test.drop(columns=TARGET)
+    model.fit(train_features, train[TARGET])
+    actual = test[TARGET]
+    predictions = model.predict(test_features)
+    median_model = DummyRegressor(strategy="median")
+    median_model.fit(train_features, train[TARGET])
+    median_predictions = median_model.predict(test_features)
+
+    mae = mean_absolute_error(actual, predictions)
+    rmse = root_mean_squared_error(actual, predictions)
+    r2 = r2_score(actual, predictions)
+    print(f"Тест: MAE {mae:.2f}, RMSE {rmse:.2f} USD, R² {r2:.3f}")
+    print(f"Медиана на тесте: MAE {mean_absolute_error(actual, median_predictions):.2f} USD")
+    print(f"Прогнозов с ценой не выше нуля: {sum(predictions <= 0)}")
+
+    results = pd.DataFrame({"actual": actual, "prediction": predictions})
+    print_group_mae("Цена до 20 000 USD", results[actual < 20_000])
+    print_group_mae("Цена от 20 000 до 50 000 USD", results[(actual >= 20_000) & (actual < 50_000)])
+    print_group_mae("Цена от 50 000 USD", results[actual >= 50_000])
+
+    # Редкость пары проверяю по обучающим объявлениям.
+    model_counts = Counter(zip(train["brand"], train["model"]))
+    counts = []
+    for brand, model_name in zip(test["brand"], test["model"]):
+        counts.append(model_counts[(brand, model_name)])
+    results["model_count"] = counts
+    print_group_mae("Редкие модели", results[results["model_count"] < RARE_MODEL_LIMIT])
+    print_group_mae("Остальные модели", results[results["model_count"] >= RARE_MODEL_LIMIT])
+    return actual, predictions
+
+
+def save_artifacts(folder, model, train, estimator, extra_fields):
+    # Каталог собираю из той же части, на которой обучал модель.
+    pairs = []
+    for (brand, name), group in train.groupby(["brand", "model"]):
+        ranges = {}
+        for field in NUMERIC_FEATURES:
+            ranges[field] = {
+                "min": float(group[field].min()),
+                "max": float(group[field].max()),
+            }
+        pairs.append({"brand": brand, "model": name, "count": len(group), "ranges": ranges})
+
+    categories = {}
+    for field in extra_fields:
+        categories[field] = sorted(train[field].unique().tolist())
+
+    ranges = {}
+    for field in NUMERIC_FEATURES:
+        ranges[field] = {"min": math.floor(train[field].min()), "max": math.ceil(train[field].max())}
+
+    model_id = uuid4().hex
+    catalog = {
+        "schema_version": SCHEMA_VERSION,
+        "model_id": model_id,
+        "estimator": estimator,
+        "features": FEATURES + extra_fields,
+        "ranges": ranges,
+        "categories": categories,
+        "rare_model_limit": RARE_MODEL_LIMIT,
+        "pairs": pairs,
     }
-    print(f"Строк всего: {len(data)}, для подбора: {len(train_features)}, "
-          f"отложено для теста: {len(test_features)}")
-    for name, model in models.items():
-        scores = cross_val_score(
-            model, train_features, train_prices, cv=folds,
-            scoring="neg_mean_absolute_error", error_score="raise",
-        )
-        # scikit-learn возвращает MAE со знаком минус.
-        mae_scores = -scores
-        fold_scores = []
-        for mae in mae_scores:
-            fold_scores.append(f"{mae:.2f}")
-        fold_text = ", ".join(fold_scores)
-        print(f"{name}: MAE по складкам [{fold_text}], "
-              f"среднее {mae_scores.mean():.2f} ± {mae_scores.std():.2f} USD")
+    folder.mkdir(parents=True, exist_ok=True)
+    # Сначала записываю оба файла, затем заменяю старые.
+    with TemporaryDirectory(dir=folder) as temp:
+        model_path = Path(temp) / "model.joblib"
+        catalog_path = Path(temp) / "catalog.json"
+        joblib.dump({"model_id": model_id, "model": model}, model_path)
+        with catalog_path.open("w", encoding="utf-8") as file:
+            json.dump(catalog, file, ensure_ascii=False, indent=2)
+            file.write("\n")
+        model_path.replace(folder / model_path.name)
+        catalog_path.replace(folder / catalog_path.name)
+
+
+def compare_models(data, artifacts_folder=ARTIFACTS):
+    train, test = train_test_split(data, test_size=TEST_SIZE, random_state=RANDOM_STATE)
+    if len(train) < 2 * N_SPLITS:
+        raise ValueError("Для расчёта R² нужно хотя бы по два объявления в каждой складке")
+
+    # Беру одни и те же разбиения для всех наборов.
+    splitter = KFold(n_splits=N_SPLITS, shuffle=True, random_state=RANDOM_STATE)
+    folds = list(splitter.split(train))
+    median = DummyRegressor(strategy="median")
+    median_scores = measure(median, train, folds)
+    core_scores = measure(make_ridge([]), train, folds)
+    core_mae = core_scores[0]
+
+    print(f"Строк всего: {len(data)}, для подбора: {len(train)}, для теста: {len(test)}")
+    results = {"Медиана": median_scores, "Основа": core_scores}
+    selected = []
+    all_fields = list(EXTRA_FEATURES)
+
+    for field, label in EXTRA_FEATURES.items():
+        name = f"Основа + {label}"
+        results[name] = measure(make_ridge([field]), train, folds)
+        missing = (train[field] == UNKNOWN).sum()
+        print(f"Пропуски в обучении, {label}: {missing} из {len(train)} ({missing / len(train):.1%})")
+        if has_gain(results[name][0], core_mae):
+            selected.append(field)
+
+    results["Все признаки"] = measure(make_ridge(all_fields), train, folds)
+    for field, label in EXTRA_FEATURES.items():
+        other_fields = all_fields.copy()
+        other_fields.remove(field)
+        results[f"Все без поля «{label}»"] = measure(make_ridge(other_fields), train, folds)
+
+    selected_scores = measure(make_ridge(selected), train, folds)
+    results["Проверка выбранного набора"] = selected_scores
+    if selected and not has_gain(selected_scores[0], core_mae):
+        selected = []
+        selected_scores = core_scores
+        print("Вместе выбранные поля не дали нужного выигрыша. Возвращаюсь к основе.")
+
+    for label, scores in results.items():
+        print_scores(label, scores, core_mae)
+
+    # Выбираю модель до проверки на отложенных данных.
+    model = make_ridge(selected)
+    estimator = "ridge"
+    if median_scores[0].mean() <= selected_scores[0].mean():
+        model = median
+        estimator = "median"
+        selected = []
+        print("Выбранная модель: медиана")
+    else:
+        print("Выбранная модель: Ridge")
+        print("Поля модели: " + ", ".join(FEATURES + selected))
+    actual, predictions = evaluate_test(model, train, test)
+    save_artifacts(artifacts_folder, model, train, estimator, selected)
+    print(f"Сохранил модель и каталог в {artifacts_folder}")
+    return results, actual, predictions
+
+
+def save_figures(folder, results, actual, predictions):
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    folder.mkdir(parents=True, exist_ok=True)
+    labels, means, errors = [], [], []
+    for label, scores in results.items():
+        labels.append(label)
+        means.append(scores[0].mean())
+        errors.append(scores[0].std())
+
+    figure, axis = plt.subplots(figsize=(9, 6), layout="constrained")
+    axis.barh(labels, means, xerr=errors, color="#567c91", capsize=3)
+    axis.invert_yaxis()
+    axis.set(title="Ошибка на кросс-валидации", xlabel="Средняя MAE, USD")
+    axis.grid(axis="x", alpha=0.25)
+    axis.set_axisbelow(True)
+    figure.savefig(folder / "feature-mae.png", dpi=180)
+    plt.close(figure)
+
+    figure, axis = plt.subplots(figsize=(7, 6), layout="constrained")
+    x_min = actual.min() * 0.85
+    x_max = actual.max() * 1.15
+    y_min = min(predictions.min() * 1.15, 0)
+    y_max = max(x_max, predictions.max() * 1.15)
+    axis.scatter(actual, predictions, s=13, alpha=0.45, color="#37677e")
+    axis.plot([x_min, x_max], [x_min, x_max], "--", color="#9b422d", label="Точный прогноз")
+    axis.set(xlabel="Цена в объявлении, USD", ylabel="Прогноз, USD", title="Проверка на тестовой выборке")
+    # Линейный участок возле нуля оставляет на графике отрицательные прогнозы.
+    axis.set_xscale("log")
+    axis.set_yscale("symlog", linthresh=1000)
+    ticks, labels = [], []
+    for value in [-100_000, -10_000, -1_000, 0, 1_000, 10_000, 100_000, 1_000_000]:
+        if y_min <= value <= y_max:
+            ticks.append(value)
+            labels.append(f"{value:,}".replace(",", " "))
+    if len(ticks) >= 2:
+        axis.set_yticks(ticks, labels)
+    axis.set_xlim(x_min, x_max)
+    axis.set_ylim(y_min, y_max)
+    axis.grid(alpha=0.25)
+    axis.legend()
+    figure.savefig(folder / "actual-vs-predicted.png", dpi=180)
+    plt.close(figure)
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Сравнить медиану и Ridge на кросс-валидации.")
+    parser = argparse.ArgumentParser(description="Проверить, какие признаки улучшают прогноз.")
     parser.add_argument("--input", type=Path, default=PROCESSED_CSV)
+    parser.add_argument("--figures", type=Path, help="Папка для графиков PNG.")
+    parser.add_argument("--artifacts", type=Path, default=ARTIFACTS, help="Папка для модели и каталога.")
     args = parser.parse_args()
 
     try:
-        data = pd.read_csv(args.input, usecols=FEATURES + [TARGET], keep_default_na=False)
-        compare_models(data)
+        columns = FEATURES + list(EXTRA_FEATURES) + [TARGET]
+        data = pd.read_csv(args.input, usecols=columns, keep_default_na=False)
+        results, actual, predictions = compare_models(data, args.artifacts)
+        if args.figures:
+            save_figures(args.figures, results, actual, predictions)
     except FileNotFoundError:
         parser.exit(1, f"CSV не найден: {args.input}. Сначала запустите python prepare_data.py.\n")
+    except ModuleNotFoundError as error:
+        parser.exit(1, f"Не хватает библиотеки {error.name}. Установите зависимости из requirements.txt.\n")
     except (OSError, ValueError) as error:
         parser.exit(1, f"Ошибка обучения: {error}\n")
 

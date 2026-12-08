@@ -48,6 +48,44 @@ def make_ridge(extra_features):
     ])
 
 
+def split_experiment(data):
+    # Оставляю те же тестовые объявления, что были в опыте с Ridge.
+    train_and_validation, test = train_test_split(
+        data, test_size=TEST_SIZE, random_state=RANDOM_STATE
+    )
+    train, validation = train_test_split(
+        train_and_validation, test_size=0.25, random_state=RANDOM_STATE
+    )
+    return train, validation, test
+
+
+def get_metrics(actual, predictions):
+    return (
+        mean_absolute_error(actual, predictions),
+        root_mean_squared_error(actual, predictions),
+        r2_score(actual, predictions),
+    )
+
+
+def compare_baseline(data, include_catboost=False):
+    train, validation, test = split_experiment(data)
+    if len(validation) < 2:
+        raise ValueError("Для проверки нужно хотя бы два объявления в валидации.")
+
+    print(f"Обучение: {len(train)}, валидация: {len(validation)}, тест: {len(test)}")
+    models = [("Медиана", DummyRegressor(strategy="median")), ("Ridge", make_ridge([]))]
+    if include_catboost:
+        from catboost_model import make_catboost
+
+        models.append(("CatBoost", make_catboost(CATEGORICAL_FEATURES, RANDOM_STATE)))
+
+    for name, model in models:
+        model.fit(train[FEATURES], train[TARGET])
+        predictions = model.predict(validation[FEATURES])
+        mae, rmse, r2 = get_metrics(validation[TARGET], predictions)
+        print(f"{name}: MAE {mae:.2f}, RMSE {rmse:.2f} USD, R² {r2:.3f}")
+
+
 def measure(model, train, folds):
     features = train.drop(columns=TARGET)
     scores = cross_validate(
@@ -104,9 +142,7 @@ def evaluate_test(model, train, test):
     median_model.fit(train_features, train[TARGET])
     median_predictions = median_model.predict(test_features)
 
-    mae = mean_absolute_error(actual, predictions)
-    rmse = root_mean_squared_error(actual, predictions)
-    r2 = r2_score(actual, predictions)
+    mae, rmse, r2 = get_metrics(actual, predictions)
     print(f"Тест: MAE {mae:.2f}, RMSE {rmse:.2f} USD, R² {r2:.3f}")
     print(f"Медиана на тесте: MAE {mean_absolute_error(actual, median_predictions):.2f} USD")
     print(f"Прогнозов с ценой не выше нуля: {sum(predictions <= 0)}")
@@ -281,13 +317,24 @@ def save_figures(folder, results, actual, predictions):
 def main():
     parser = argparse.ArgumentParser(description="Проверить, какие признаки улучшают прогноз.")
     parser.add_argument("--input", type=Path, default=PROCESSED_CSV)
+    experiment = parser.add_mutually_exclusive_group()
+    experiment.add_argument("--baseline", action="store_true", help="Сравнить Ridge и медиану на валидации.")
+    experiment.add_argument("--compare-catboost", action="store_true", help="Сравнить CatBoost, Ridge и медиану.")
     parser.add_argument("--figures", type=Path, help="Папка для графиков PNG.")
     parser.add_argument("--artifacts", type=Path, default=ARTIFACTS, help="Папка для модели и каталога.")
     args = parser.parse_args()
+    compare_on_validation = args.baseline or args.compare_catboost
+    if compare_on_validation and args.figures:
+        parser.error("--figures используется в основном режиме обучения.")
 
     try:
-        columns = FEATURES + list(EXTRA_FEATURES) + [TARGET]
+        columns = FEATURES + [TARGET]
+        if not compare_on_validation:
+            columns += list(EXTRA_FEATURES)
         data = pd.read_csv(args.input, usecols=columns, keep_default_na=False)
+        if compare_on_validation:
+            compare_baseline(data, include_catboost=args.compare_catboost)
+            return
         results, actual, predictions = compare_models(data, args.artifacts)
         if args.figures:
             save_figures(args.figures, results, actual, predictions)

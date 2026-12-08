@@ -1,4 +1,5 @@
 Flask==3.1.0
+catboost==1.2.10
 joblib==1.4.2
 matplotlib==3.9.4
 pandas==2.2.3

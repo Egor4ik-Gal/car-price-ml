@@ -68,6 +68,11 @@ def get_metrics(actual, predictions):
     )
 
 
+def predict_on_validation(model, train, validation, features):
+    model.fit(train[features], train[TARGET])
+    return model.predict(validation[features])
+
+
 def compare_baseline(data, include_catboost=False):
     train, validation, test = split_experiment(data)
     if len(validation) < 2:
@@ -81,10 +86,82 @@ def compare_baseline(data, include_catboost=False):
         models.append(("CatBoost", make_catboost(CATEGORICAL_FEATURES, RANDOM_STATE)))
 
     for name, model in models:
-        model.fit(train[FEATURES], train[TARGET])
-        predictions = model.predict(validation[FEATURES])
+        predictions = predict_on_validation(model, train, validation, FEATURES)
         mae, rmse, r2 = get_metrics(validation[TARGET], predictions)
         print(f"{name}: MAE {mae:.2f}, RMSE {rmse:.2f} USD, R² {r2:.3f}")
+
+
+def feature_sets():
+    all_fields = list(EXTRA_FEATURES)
+    sets = [("Основа", []), ("Все поля", all_fields)]
+    for field, label in EXTRA_FEATURES.items():
+        sets.append((f"Основа + {label}", [field]))
+        other_fields = all_fields.copy()
+        other_fields.remove(field)
+        sets.append((f"Все без поля «{label}»", other_fields))
+    return sets
+
+
+def print_error_group(name, errors):
+    if len(errors) == 0:
+        print(f"{name} | 0 | — | — | —")
+        return
+    within_2000 = (errors <= 2_000).mean()
+    within_5000 = (errors <= 5_000).mean()
+    print(f"{name} | {len(errors)} | {errors.mean():.2f} | {within_2000:.1%} | {within_5000:.1%}")
+
+
+def print_error_groups(train, validation, predictions):
+    actual = validation[TARGET]
+    errors = (actual - predictions).abs()
+    print("Группа | Объявлений | MAE, USD | Ошибка ≤ 2 000 USD | Ошибка ≤ 5 000 USD")
+    print_error_group("Все объявления", errors)
+    print_error_group("До 10 000 USD", errors[actual < 10_000])
+    print_error_group("10 000–<20 000 USD", errors[(actual >= 10_000) & (actual < 20_000)])
+    print_error_group("20 000–<50 000 USD", errors[(actual >= 20_000) & (actual < 50_000)])
+    print_error_group("От 50 000 USD", errors[actual >= 50_000])
+
+    # Частоту марки и модели считаю только по обучающим объявлениям.
+    model_counts = Counter(zip(train["brand"], train["model"]))
+    rare = []
+    for brand, model in zip(validation["brand"], validation["model"]):
+        rare.append(model_counts[(brand, model)] < RARE_MODEL_LIMIT)
+    rare = pd.Series(rare, index=validation.index)
+    print_error_group("Редкие модели", errors[rare])
+    print_error_group("Остальные модели", errors[~rare])
+
+
+def compare_features(data):
+    from catboost_model import make_catboost
+
+    train, validation, test = split_experiment(data)
+    if len(validation) < 2:
+        raise ValueError("Для проверки нужно хотя бы два объявления в валидации.")
+
+    print(f"Обучение: {len(train)}, валидация: {len(validation)}, тест: {len(test)}")
+    print("Доля пропусков в обучающей и валидационной выборках:")
+    for field, label in EXTRA_FEATURES.items():
+        train_missing = train[field].isin(["", UNKNOWN]).mean()
+        validation_missing = validation[field].isin(["", UNKNOWN]).mean()
+        print(f"{label}: {train_missing:.1%} / {validation_missing:.1%}")
+
+    print("Набор | MAE Ridge, USD | MAE CatBoost, USD")
+    catboost_predictions = {}
+    for name, extra in feature_sets():
+        features = FEATURES + extra
+        ridge = make_ridge(extra)
+        catboost = make_catboost(CATEGORICAL_FEATURES + extra, RANDOM_STATE)
+        ridge_predictions = predict_on_validation(ridge, train, validation, features)
+        predictions = predict_on_validation(catboost, train, validation, features)
+        ridge_mae = mean_absolute_error(validation[TARGET], ridge_predictions)
+        catboost_mae = mean_absolute_error(validation[TARGET], predictions)
+        print(f"{name} | {ridge_mae:.2f} | {catboost_mae:.2f}")
+        if name in ("Основа", "Все поля"):
+            catboost_predictions[name] = predictions
+
+    for name in ("Основа", "Все поля"):
+        print(f"CatBoost, {name.lower()}:")
+        print_error_groups(train, validation, catboost_predictions[name])
 
 
 def measure(model, train, folds):
@@ -329,11 +406,12 @@ def main():
     experiment = parser.add_mutually_exclusive_group()
     experiment.add_argument("--baseline", action="store_true", help="Сравнить Ridge и медиану на валидации.")
     experiment.add_argument("--compare-catboost", action="store_true", help="Сравнить CatBoost, Ridge и медиану.")
+    experiment.add_argument("--compare-features", action="store_true", help="Проверить дополнительные признаки.")
     parser.add_argument("--figures", type=Path, help="Папка для графиков PNG.")
     parser.add_argument("--artifacts", type=Path, default=ARTIFACTS, help="Папка для модели и каталога.")
     args = parser.parse_args()
     compare_on_validation = args.baseline or args.compare_catboost
-    if compare_on_validation and args.figures:
+    if (compare_on_validation or args.compare_features) and args.figures:
         parser.error("--figures используется в основном режиме обучения.")
 
     try:
@@ -341,6 +419,9 @@ def main():
         if not compare_on_validation:
             columns += list(EXTRA_FEATURES)
         data = pd.read_csv(args.input, usecols=columns, keep_default_na=False)
+        if args.compare_features:
+            compare_features(data)
+            return
         if compare_on_validation:
             compare_baseline(data, include_catboost=args.compare_catboost)
             return

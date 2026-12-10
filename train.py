@@ -190,7 +190,6 @@ def input_scenarios(data, features, extra_fields, include_available_extras=True)
     extra_options = (False, True) if include_available_extras else (False,)
     for show_extras in extra_options:
         for label, hidden in hidden_numbers:
-            suffix = "с допполями" if show_extras else "без допполей"
             inputs = data[features].copy()
             for field in hidden:
                 inputs[field] = float("nan")
@@ -199,7 +198,10 @@ def input_scenarios(data, features, extra_fields, include_available_extras=True)
                     inputs[extra_fields] = inputs[extra_fields].replace("", UNKNOWN).fillna(UNKNOWN)
                 else:
                     inputs[extra_fields] = UNKNOWN
-            yield f"{label}, {suffix}", inputs
+            if include_available_extras:
+                suffix = "с допполями" if show_extras else "без допполей"
+                label = f"{label}, {suffix}"
+            yield label, inputs
 
 
 def fill_typical_values(inputs, by_model, overall):
@@ -277,6 +279,57 @@ def compare_missing_inputs(data):
         print(f"Тест: {name}, {label.lower()}")
         score = score_scenarios(model, test, extra, by_model, overall, name == "Ridge")
         print(f"Средняя MAE по сценариям для известных пар: {score:.2f} USD")
+
+
+def evaluate_price_ranges(models, data, known_pairs, split_name):
+    from catboost_model import predict_price_bounds
+
+    # Проверяю те пары, которые пользователь может выбрать в форме.
+    known = []
+    for brand, name in zip(data["brand"], data["model"]):
+        known.append((brand, name) in known_pairs)
+    sample = data.loc[known]
+    if sample.empty:
+        raise ValueError(f"{split_name}: нет ни одной модели из обучающего каталога.")
+
+    actual = sample[TARGET]
+    print(f"{split_name}: {len(sample)} объявлений с известной моделью из {len(data)}")
+    print("Сценарий | Цена внутри | Медианная ширина, USD | Средняя ширина, USD | Пересечения до исправления")
+    for label, inputs in input_scenarios(sample, FEATURES, [], include_available_extras=False):
+        bounds = predict_price_bounds(models, inputs)
+        covered = actual.between(bounds["lower_usd"], bounds["upper_usd"])
+        width = bounds["upper_usd"] - bounds["lower_usd"]
+        print(f"{label} | {covered.mean():.1%} | {width.median():.2f} | {width.mean():.2f} | {bounds['crossed'].sum()}")
+
+
+def train_price_ranges(data, artifacts_folder):
+    from catboost_model import PRICE_RANGE_FILE, make_catboost
+
+    train, validation, test = split_experiment(data)
+    # Скрываю год и пробег после разбиения, чтобы копии не попали в тест.
+    variants = []
+    for _, inputs in input_scenarios(train, FEATURES, [], include_available_extras=False):
+        variants.append(inputs)
+    train_inputs = pd.concat(variants, ignore_index=True)
+    prices = pd.concat([train[TARGET]] * len(variants), ignore_index=True)
+    models = []
+    for quantile in (0.10, 0.90):
+        model = make_catboost(CATEGORICAL_FEATURES, RANDOM_STATE, f"Quantile:alpha={quantile}")
+        model.fit(train_inputs, prices)
+        models.append(model)
+
+    print(f"Обучение: {len(train)} объявлений, {len(train_inputs)} вариантов")
+    known_pairs = set(zip(train["brand"], train["model"]))
+    evaluate_price_ranges(models, validation, known_pairs, "Валидация")
+    evaluate_price_ranges(models, test, known_pairs, "Тест")
+
+    artifacts_folder.mkdir(parents=True, exist_ok=True)
+    path = artifacts_folder / PRICE_RANGE_FILE
+    with TemporaryDirectory(dir=artifacts_folder) as temp:
+        temp_path = Path(temp) / path.name
+        joblib.dump(models, temp_path)
+        temp_path.replace(path)
+    print(f"Сохранил модели границ в {path}")
 
 
 def measure(model, train, folds):
@@ -527,13 +580,14 @@ def main():
     experiment.add_argument("--compare-catboost", action="store_true", help="Сравнить CatBoost, Ridge и медиану.")
     experiment.add_argument("--compare-features", action="store_true", help="Проверить дополнительные признаки.")
     experiment.add_argument("--compare-missing", action="store_true", help="Сравнить модели при неполном вводе.")
+    experiment.add_argument("--price-range", action="store_true", help="Обучить и проверить границы цены.")
     experiment.add_argument("--compare-ridge-features", action="store_true", help="Сравнить признаки Ridge на пяти разбиениях.")
     parser.add_argument("--figures", type=Path, help="Папка для графиков PNG.")
     parser.add_argument("--artifacts", type=Path, default=ARTIFACTS, help="Папка для модели и каталога.")
     args = parser.parse_args()
     compare_on_validation = args.baseline or args.compare_catboost
     compare_ridge = args.compare_ridge_features or args.figures is not None
-    if (compare_on_validation or args.compare_features or args.compare_missing) and args.figures:
+    if (compare_on_validation or args.compare_features or args.compare_missing or args.price_range) and args.figures:
         parser.error("--figures используется в сравнении признаков Ridge.")
 
     try:
@@ -541,6 +595,9 @@ def main():
         if compare_ridge or args.compare_features or args.compare_missing:
             columns += list(EXTRA_FEATURES)
         data = pd.read_csv(args.input, usecols=columns, keep_default_na=False)
+        if args.price_range:
+            train_price_ranges(data, args.artifacts)
+            return
         if args.compare_missing:
             compare_missing_inputs(data)
             return

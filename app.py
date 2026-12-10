@@ -17,12 +17,21 @@ CATEGORY_LABELS = {
 def create_app(artifacts_folder=ARTIFACTS):
     app = Flask(__name__)
     model = None
+    range_models = None
     catalog = {"pairs": [], "ranges": {}, "categories": {}}
     message = ""
     try:
         model, catalog = load_artifacts(artifacts_folder)
     except (OSError, ValueError, KeyError, EOFError, PickleError, ImportError, AttributeError):
         message = MISSING_MODEL
+
+    if model is not None:
+        try:
+            from catboost_model import load_range_models
+        except ImportError:
+            pass
+        else:
+            range_models = load_range_models(artifacts_folder)
 
     # Собираю подсказки отдельно для каждой марки.
     models_by_brand = {}
@@ -53,7 +62,7 @@ def create_app(artifacts_folder=ARTIFACTS):
             return jsonify(errors={}, message="Передайте данные автомобиля в формате JSON."), 400
 
         try:
-            result = predict_price(form, model, catalog)
+            result = predict_price(form, model, catalog, range_models)
         except FormError as error:
             return jsonify(errors=error.errors), 400
         except RuntimeError as error:

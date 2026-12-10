@@ -93,6 +93,13 @@ form.addEventListener("submit", async (event) => {
             title.textContent = "Медиана выборки";
         }
         document.querySelector("#price").textContent = priceFormat.format(result.price_usd);
+        const priceRange = document.querySelector("#price-range");
+        priceRange.hidden = !result.price_range;
+        if (result.price_range) {
+            const lower = priceFormat.format(result.price_range.lower_usd);
+            const upper = priceFormat.format(result.price_range.upper_usd);
+            document.querySelector("#range-values").textContent = lower + " – " + upper;
+        }
         const defaults = [];
         if ("year" in result.defaults_used) {
             defaults.push("год " + result.defaults_used.year);

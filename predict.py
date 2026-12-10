@@ -77,7 +77,7 @@ def read_integer(value, limits):
     return None
 
 
-def predict_price(form, model, catalog):
+def predict_price(form, model, catalog, range_models=None):
     errors = {}
     row = {}
     defaults_used = {}
@@ -142,9 +142,16 @@ def predict_price(form, model, catalog):
             warnings.append("Для такой комбинации мало примеров.")
             break
 
-    return {
+    result = {
         "price_usd": price,
         "warning": " ".join(warnings),
         "estimator": catalog["estimator"],
         "defaults_used": defaults_used,
     }
+    if range_models is not None:
+        from catboost_model import predict_range
+
+        price_range = predict_range(range_models, row, defaults_used)
+        if price_range is not None:
+            result["price_range"] = price_range
+    return result

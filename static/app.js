@@ -4,6 +4,9 @@ const model = document.querySelector("#model");
 const modelList = document.querySelector("#model-list");
 const resultCard = document.querySelector("#result");
 const formError = document.querySelector("#form-error");
+const questionForm = document.querySelector("#clarification");
+const questionLabel = document.querySelector("#clarification-label");
+const questionAnswer = document.querySelector("#clarification-answer");
 const modelsByBrand = JSON.parse(document.querySelector("#catalog").textContent);
 const priceFormat = new Intl.NumberFormat("ru-RU", {
     style: "currency",
@@ -11,6 +14,7 @@ const priceFormat = new Intl.NumberFormat("ru-RU", {
     maximumFractionDigits: 0,
 });
 let requestNumber = 0;
+let questionField = "";
 
 function showModels() {
     modelList.replaceChildren();
@@ -24,6 +28,8 @@ function showModels() {
 
 function clearFeedback() {
     resultCard.hidden = true;
+    questionForm.hidden = true;
+    questionField = "";
     for (const message of form.querySelectorAll(".error")) {
         message.textContent = "";
     }
@@ -54,8 +60,20 @@ form.addEventListener("input", () => {
     clearFeedback();
 });
 
-form.addEventListener("submit", async (event) => {
+form.addEventListener("submit", (event) => {
     event.preventDefault();
+    requestPrediction();
+});
+
+questionForm.addEventListener("submit", (event) => {
+    event.preventDefault();
+    if (questionField) {
+        form.elements.namedItem(questionField).value = questionAnswer.value;
+        requestPrediction(true);
+    }
+});
+
+async function requestPrediction(answeredQuestion = false) {
     clearFeedback();
     requestNumber += 1;
     const currentRequest = requestNumber;
@@ -113,12 +131,34 @@ form.addEventListener("submit", async (event) => {
         const warning = document.querySelector("#warning");
         warning.textContent = result.warning;
         warning.hidden = result.warning === "";
+        if (!answeredQuestion) {
+            // Если пропущены оба поля, сначала спрашиваю год.
+            for (const field of ["year", "mileage_km"]) {
+                if (field in result.defaults_used) {
+                    questionField = field;
+                    break;
+                }
+            }
+        }
+        if (questionField) {
+            const input = form.elements.namedItem(questionField);
+            questionLabel.textContent = questionField === "year"
+                ? "Какой модельный год?"
+                : "Какой пробег в километрах?";
+            questionAnswer.min = input.min;
+            questionAnswer.max = input.max;
+            questionAnswer.value = "";
+            questionForm.hidden = false;
+        }
         resultCard.hidden = false;
+        if (answeredQuestion) {
+            title.focus();
+        }
     } catch {
         if (currentRequest === requestNumber) {
             formError.textContent = "Не удалось получить прогноз. Попробуйте ещё раз.";
         }
     }
-});
+}
 
 showModels();

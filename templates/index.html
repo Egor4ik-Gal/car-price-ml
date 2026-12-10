@@ -20,6 +20,7 @@
         .result h2 { margin: 0; font-size: 1rem; }
         #price { display: block; margin-top: 4px; font-size: 2rem; }
         #warning { margin-bottom: 0; }
+        #clarification { margin-top: 16px; }
     </style>
     {% if not message %}
     <script id="catalog" type="application/json">{{ models_by_brand | tojson }}</script>
@@ -75,11 +76,16 @@
     </form>
 
     <section class="result" id="result" aria-live="polite" hidden>
-        <h2 id="result-title">Оценка цены объявления в США</h2>
+        <h2 id="result-title" tabindex="-1">Оценка цены объявления в США</h2>
         <strong id="price"></strong>
         <p id="price-range" hidden>Ориентировочный диапазон — <span id="range-values"></span></p>
         <p id="defaults-used" hidden></p>
         <p id="warning" hidden></p>
+        <form id="clarification" hidden>
+            <label for="clarification-answer" id="clarification-label">Уточнение</label>
+            <input id="clarification-answer" type="number" step="1" required>
+            <button type="submit">Пересчитать цену</button>
+        </form>
     </section>
     {% endif %}
 </main>

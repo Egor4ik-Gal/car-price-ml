@@ -8,6 +8,7 @@ from uuid import uuid4
 
 import joblib
 import pandas as pd
+from sklearn import __version__ as sklearn_version
 from sklearn.compose import ColumnTransformer
 from sklearn.dummy import DummyRegressor
 from sklearn.linear_model import Ridge
@@ -173,7 +174,14 @@ def save_artifacts(folder, model, train, estimator, extra_fields):
                 "min": float(group[field].min()),
                 "max": float(group[field].max()),
             }
-        pairs.append({"brand": brand, "model": name, "count": len(group), "ranges": ranges})
+        defaults = {
+            "year": int(group["year"].mode().max()),
+            "mileage_km": round(group["mileage_km"].median()),
+        }
+        pairs.append({
+            "brand": brand, "model": name, "count": len(group),
+            "ranges": ranges, "defaults": defaults,
+        })
 
     categories = {}
     for field in extra_fields:
@@ -186,6 +194,7 @@ def save_artifacts(folder, model, train, estimator, extra_fields):
     model_id = uuid4().hex
     catalog = {
         "schema_version": SCHEMA_VERSION,
+        "sklearn_version": sklearn_version,
         "model_id": model_id,
         "estimator": estimator,
         "features": FEATURES + extra_fields,

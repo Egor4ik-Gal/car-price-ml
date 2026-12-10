@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="ru">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Оценка цены автомобиля</title>
+    <style>
+        * { box-sizing: border-box; }
+        body { margin: 0; padding: 24px 16px; font: 1rem/1.5 system-ui, sans-serif; color: #363233; background: #f7f5f2; }
+        main { max-width: 36rem; margin: auto; }
+        h1 { line-height: 1.15; }
+        form, .result { padding: 20px; background: white; border: 1px solid #ded7d0; border-radius: 12px; }
+        label { display: block; margin-top: 12px; font-weight: 600; }
+        input, select, button { width: 100%; padding: 10px; font: inherit; border: 1px solid #a38976; border-radius: 6px; }
+        button { margin-top: 16px; border: 0; background: #613708; color: white; cursor: pointer; }
+        [aria-invalid="true"] { border-color: #a52020; }
+        .error { display: block; color: #a52020; }
+        .error:empty { display: none; }
+        .result { margin-top: 16px; }
+        .result h2 { margin: 0; font-size: 1rem; }
+        #price { display: block; margin-top: 4px; font-size: 2rem; }
+        #warning { margin-bottom: 0; }
+    </style>
+    {% if not message %}
+    <script id="catalog" type="application/json">{{ models_by_brand | tojson }}</script>
+    <script src="{{ url_for('static', filename='app.js') }}" defer></script>
+    {% endif %}
+</head>
+<body>
+<main>
+    <h1>Оценка цены автомобиля</h1>
+    {% if message %}
+    <p role="alert">{{ message }}</p>
+    {% else %}
+    <form id="car-form" action="{{ url_for('predict') }}" method="post" novalidate>
+        <label for="brand">Марка</label>
+        <select id="brand" name="brand" required aria-describedby="brand-error">
+            <option value="">Выберите марку</option>
+            {% for brand in models_by_brand %}
+            <option value="{{ brand }}">{{ brand }}</option>
+            {% endfor %}
+        </select>
+        <span class="error" id="brand-error"></span>
+
+        <label for="model">Модель</label>
+        <input id="model" name="model" list="model-list" autocomplete="off" required disabled aria-describedby="model-error">
+        <datalist id="model-list"></datalist>
+        <span class="error" id="model-error"></span>
+
+        <label for="year">Модельный год (необязательно)</label>
+        <input id="year" name="year" type="number" min="{{ ranges.year.min }}" max="{{ ranges.year.max }}"
+               placeholder="{{ ranges.year.min }}–{{ ranges.year.max }}" step="1" aria-describedby="year-error">
+        <span class="error" id="year-error"></span>
+
+        <label for="mileage_km">Пробег, км (необязательно)</label>
+        <input id="mileage_km" name="mileage_km" type="number" min="{{ ranges.mileage_km.min }}" max="{{ ranges.mileage_km.max }}"
+               placeholder="{{ ranges.mileage_km.min }}–{{ ranges.mileage_km.max }}" step="1" aria-describedby="mileage_km-error">
+        <span class="error" id="mileage_km-error"></span>
+
+        {% for field, choices in categories.items() %}
+        <label for="{{ field }}">{{ category_labels[field] }}</label>
+        <select id="{{ field }}" name="{{ field }}" aria-describedby="{{ field }}-error">
+            <option value="">Не указано</option>
+            {% for choice in choices %}
+            {% if choice != "не указано" %}
+            <option value="{{ choice }}">{{ choice }}</option>
+            {% endif %}
+            {% endfor %}
+        </select>
+        <span class="error" id="{{ field }}-error"></span>
+        {% endfor %}
+
+        <button type="submit">Оценить цену</button>
+        <p class="error" id="form-error" role="alert"></p>
+    </form>
+
+    <section class="result" id="result" aria-live="polite" hidden>
+        <h2 id="result-title">Оценка цены объявления в США</h2>
+        <strong id="price"></strong>
+        <p id="defaults-used" hidden></p>
+        <p id="warning" hidden></p>
+    </section>
+    {% endif %}
+</main>
+</body>
+</html>

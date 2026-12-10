@@ -1,15 +1,19 @@
 import json
 import math
+import warnings
 from pathlib import Path
 
 import joblib
 import pandas as pd
+from sklearn import __version__ as sklearn_version
+from sklearn.exceptions import InconsistentVersionWarning
 
 from prepare_data import ROOT, UNKNOWN
 
 
-ARTIFACTS = ROOT / "artifacts"
-SCHEMA_VERSION = 1
+ARTIFACTS_ROOT = ROOT / "artifacts"
+ARTIFACTS = ARTIFACTS_ROOT / f"sklearn-{sklearn_version}"
+SCHEMA_VERSION = 2
 RARE_MODEL_LIMIT = 5
 
 
@@ -21,11 +25,24 @@ class FormError(ValueError):
 
 def load_artifacts(folder=ARTIFACTS):
     folder = Path(folder)
+    # Если отдельной копии ещё нет, проверяю старый каталог.
+    if folder == ARTIFACTS and not (folder / "catalog.json").is_file():
+        folder = ARTIFACTS_ROOT
     with (folder / "catalog.json").open(encoding="utf-8") as file:
         catalog = json.load(file)
     if catalog.get("schema_version") != SCHEMA_VERSION:
         raise ValueError("Версия каталога изменилась. Запустите python train.py.")
-    saved = joblib.load(folder / "model.joblib")
+    saved_version = catalog.get("sklearn_version")
+    if saved_version and saved_version != sklearn_version:
+        raise ValueError("Сохранённую модель нужно переобучить.")
+
+    # Старые каталоги не хранят версию. Проверяю её при чтении модели.
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", InconsistentVersionWarning)
+            saved = joblib.load(folder / "model.joblib")
+    except InconsistentVersionWarning as error:
+        raise ValueError("Сохранённую модель нужно переобучить.") from error
     if saved.get("model_id") != catalog.get("model_id"):
         raise ValueError("Модель и каталог из разных запусков. Запустите python train.py.")
     return saved["model"], catalog
@@ -63,16 +80,35 @@ def read_integer(value, limits):
 def predict_price(form, model, catalog):
     errors = {}
     row = {}
-    pair = find_pair(form.get("brand"), form.get("model"), catalog["pairs"])
+    defaults_used = {}
+    brand = form.get("brand")
+    pair = find_pair(brand, form.get("model"), catalog["pairs"])
     if pair is None:
-        errors["model"] = "Выберите модель из списка для этой марки."
+        known_brand = False
+        if isinstance(brand, str):
+            brand = brand.strip().casefold()
+            for option in catalog["pairs"]:
+                if option["brand"].casefold() == brand:
+                    known_brand = True
+                    break
+        if known_brand:
+            errors["model"] = "Выберите модель из списка для этой марки."
+        else:
+            errors["brand"] = "Выберите марку из списка."
     else:
         row["brand"] = pair["brand"]
         row["model"] = pair["model"]
 
     for field in ("year", "mileage_km"):
+        entered = form.get(field)
+        if entered is None or (isinstance(entered, str) and not entered.strip()):
+            if pair is not None:
+                row[field] = pair["defaults"][field]
+                defaults_used[field] = row[field]
+            continue
+
         limits = catalog["ranges"][field]
-        value = read_integer(form.get(field), limits)
+        value = read_integer(entered, limits)
         if value is None:
             errors[field] = f"Введите целое число от {limits['min']} до {limits['max']}."
         else:
@@ -99,6 +135,8 @@ def predict_price(form, model, catalog):
     if pair["count"] < catalog["rare_model_limit"]:
         warnings.append(f"Прогноз ориентировочный. Объявлений с этой моделью: {pair['count']}.")
     for field in ("year", "mileage_km"):
+        if field in defaults_used:
+            continue
         limits = pair["ranges"][field]
         if not limits["min"] <= row[field] <= limits["max"]:
             warnings.append("Для такой комбинации мало примеров.")
@@ -108,4 +146,5 @@ def predict_price(form, model, catalog):
         "price_usd": price,
         "warning": " ".join(warnings),
         "estimator": catalog["estimator"],
+        "defaults_used": defaults_used,
     }

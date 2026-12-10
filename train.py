@@ -3,6 +3,7 @@ import json
 import math
 from collections import Counter
 from pathlib import Path
+from random import Random
 from tempfile import TemporaryDirectory
 from uuid import uuid4
 
@@ -17,6 +18,7 @@ from sklearn.model_selection import KFold, cross_validate, train_test_split
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import OneHotEncoder, StandardScaler
 
+from clarifications import QUESTION_FIELDS, QUESTION_GAINS_FILE, QUESTION_LABELS, choose_question, price_segment, scenario_key
 from predict import ARTIFACTS, RARE_MODEL_LIMIT, SCHEMA_VERSION
 from prepare_data import PROCESSED_CSV, UNKNOWN
 
@@ -24,7 +26,7 @@ from prepare_data import PROCESSED_CSV, UNKNOWN
 RANDOM_STATE = 42
 TEST_SIZE = 0.2
 N_SPLITS = 5
-NUMERIC_FEATURES = ["year", "mileage_km"]
+NUMERIC_FEATURES = list(QUESTION_FIELDS)
 CATEGORICAL_FEATURES = ["brand", "model"]
 FEATURES = CATEGORICAL_FEATURES + NUMERIC_FEATURES
 EXTRA_FEATURES = {
@@ -36,6 +38,13 @@ EXTRA_FEATURES = {
 TARGET = "price_usd"
 MIN_MAE_GAIN = 0.01
 MIN_FOLD_WINS = 3
+RANDOM_QUESTION_RUNS = 30
+NUMERIC_INPUT_SCENARIOS = [
+    ("Год и пробег", ()),
+    ("Без года", ("year",)),
+    ("Без пробега", ("mileage_km",)),
+    ("Без года и пробега", QUESTION_FIELDS),
+]
 
 
 def make_ridge(extra_features):
@@ -181,15 +190,9 @@ def typical_values(group):
 
 
 def input_scenarios(data, features, extra_fields, include_available_extras=True):
-    hidden_numbers = [
-        ("Год и пробег", []),
-        ("Без года", ["year"]),
-        ("Без пробега", ["mileage_km"]),
-        ("Без года и пробега", ["year", "mileage_km"]),
-    ]
     extra_options = (False, True) if include_available_extras else (False,)
     for show_extras in extra_options:
-        for label, hidden in hidden_numbers:
+        for label, hidden in NUMERIC_INPUT_SCENARIOS:
             inputs = data[features].copy()
             for field in hidden:
                 inputs[field] = float("nan")
@@ -279,6 +282,201 @@ def compare_missing_inputs(data):
         print(f"Тест: {name}, {label.lower()}")
         score = score_scenarios(model, test, extra, by_model, overall, name == "Ridge")
         print(f"Средняя MAE по сценариям для известных пар: {score:.2f} USD")
+
+
+def predict_question_scenarios(model, sample, by_model, overall):
+    predictions = {}
+    for _, missing in NUMERIC_INPUT_SCENARIOS:
+        inputs = sample[FEATURES].copy()
+        # В форме пробег вводится целым числом километров.
+        inputs["mileage_km"] = inputs["mileage_km"].round()
+        for field in missing:
+            inputs[field] = float("nan")
+        fill_typical_values(inputs, by_model, overall)
+        predictions[missing] = pd.Series(model.predict(inputs), index=sample.index)
+    return predictions
+
+
+def available_question_predictions(predictions, missing):
+    before = predictions[missing]
+    after = {}
+    valid = before.between(0, math.inf, inclusive="neither")
+    for field in missing:
+        remaining = tuple(name for name in missing if name != field)
+        updated = predictions[remaining]
+        after[field] = updated
+        valid &= updated.between(0, math.inf, inclusive="neither")
+    # Сравниваю все вопросы на одних объявлениях с доступной оценкой Ridge.
+    for field, updated in after.items():
+        after[field] = updated[valid]
+    return before[valid], after
+
+
+def measure_question_gains(predictions, actual):
+    gains = {}
+    for _, missing in NUMERIC_INPUT_SCENARIOS[1:]:
+        before, after = available_question_predictions(predictions, missing)
+        prices = actual.loc[before.index]
+        segments = before.map(price_segment)
+        before_error = (prices - before).abs()
+        groups = {"all": {}}
+        for field, updated in after.items():
+            gain = before_error - (prices - updated).abs()
+            if gain.empty:
+                continue
+            groups["all"][field] = {"count": len(gain), "gain_usd": float(gain.mean())}
+            for segment, values in gain.groupby(segments):
+                if segment not in groups:
+                    groups[segment] = {}
+                groups[segment][field] = {"count": len(values), "gain_usd": float(values.mean())}
+        gains[scenario_key(missing)] = groups
+    return gains
+
+
+def question_sample(data, train, by_model):
+    known = []
+    for brand, name in zip(data["brand"], data["model"]):
+        known.append((brand, name) in by_model)
+    sample = data.loc[known]
+    # В обоих опытах использую ответы, которые можно ввести в форму.
+    for field in QUESTION_FIELDS:
+        low = math.floor(train[field].min())
+        high = math.ceil(train[field].max())
+        sample = sample.loc[sample[field].round().between(low, high)]
+    return sample
+
+
+def estimate_question_gains(data, artifacts_folder):
+    train, validation, _ = split_experiment(data)
+    model = fit_ridge(train, [])
+    by_model = {}
+    for pair, group in train.groupby(["brand", "model"]):
+        by_model[pair] = typical_values(group)
+    sample = question_sample(validation, train, by_model)
+    if sample.empty:
+        raise ValueError("В валидации нет моделей из обучающего каталога.")
+
+    predictions = predict_question_scenarios(model, sample, by_model, typical_values(train))
+    gains = measure_question_gains(predictions, sample[TARGET])
+    artifacts_folder.mkdir(parents=True, exist_ok=True)
+    path = artifacts_folder / QUESTION_GAINS_FILE
+    with TemporaryDirectory(dir=artifacts_folder) as temp:
+        temp_path = Path(temp) / path.name
+        with temp_path.open("w", encoding="utf-8") as file:
+            json.dump(gains, file, indent=2)
+            file.write("\n")
+        temp_path.replace(path)
+
+    print(f"Валидация: {len(sample)} объявлений с известной моделью из {len(validation)}")
+    print("Пропущено | Сегмент прогноза | Уточнение | Объявлений | Снижение MAE, USD")
+    for missing, groups in gains.items():
+        for segment, fields in groups.items():
+            for field, score in fields.items():
+                print(f"{missing} | {segment} | {QUESTION_LABELS[field]} | {score['count']} | {score['gain_usd']:+.2f}")
+    print(f"Сохранил таблицу в {path}")
+
+
+def compare_question_strategies(data, artifacts_folder):
+    train, validation, test = split_experiment(data)
+    model = fit_ridge(train, [])
+    by_model = {}
+    for pair, group in train.groupby(["brand", "model"]):
+        by_model[pair] = typical_values(group)
+    overall = typical_values(train)
+    validation_sample = question_sample(validation, train, by_model)
+    if validation_sample.empty:
+        raise ValueError("В валидации нет объявлений, которые можно оценить через форму.")
+    validation_predictions = predict_question_scenarios(model, validation_sample, by_model, overall)
+    gains = measure_question_gains(validation_predictions, validation_sample[TARGET])
+
+    sample = question_sample(test, train, by_model)
+    if sample.empty:
+        raise ValueError("В тесте нет объявлений, которые можно оценить через форму.")
+    predictions = predict_question_scenarios(model, sample, by_model, overall)
+    results = {}
+    adaptive_counts = {}
+    for label, missing in NUMERIC_INPUT_SCENARIOS[1:]:
+        before, after = available_question_predictions(predictions, missing)
+        if before.empty:
+            continue
+        prices = sample.loc[before.index, TARGET]
+        fixed = after[missing[0]]
+        adaptive = []
+        for index, price in before.items():
+            field = choose_question(missing, price, gains) or missing[0]
+            adaptive.append(after[field].loc[index])
+            if missing == QUESTION_FIELDS:
+                adaptive_counts[field] = adaptive_counts.get(field, 0) + 1
+
+        random_scores = []
+        for run in range(RANDOM_QUESTION_RUNS):
+            rng = Random(RANDOM_STATE + run)
+            random_predictions = []
+            for index in before.index:
+                field = rng.choice(missing)
+                random_predictions.append(after[field].loc[index])
+            random_scores.append(mean_absolute_error(prices, random_predictions))
+
+        results[label] = {
+            "count": len(prices),
+            "before": mean_absolute_error(prices, before),
+            "fixed": mean_absolute_error(prices, fixed),
+            "random": sum(random_scores) / len(random_scores),
+            "adaptive": mean_absolute_error(prices, adaptive),
+        }
+
+    main_scenario = NUMERIC_INPUT_SCENARIOS[-1][0]
+    if main_scenario not in results:
+        raise ValueError("В тесте нет объявлений для сценария без года и пробега.")
+
+    notes = [
+        "# Сравнение стратегий уточнения",
+        "",
+        f"Я обучил Ridge на {len(train)} объявлениях. Таблицу пользы вопросов построил на {len(validation_sample)} валидационных объявлениях, а стратегии сравнил на отдельном тесте. В тесте было {len(test)} объявлений, из них {len(sample)} подходили для формы по марке, модели и диапазонам ввода.",
+        "",
+        "В каждой строке использую одни и те же машины для всех стратегий. Оставил объявления, для которых Ridge даёт положительную оценку до уточнения и после каждого возможного вопроса. Меньшая MAE означает меньшую ошибку.",
+        "",
+        f"Сначала считаю ошибку без вопросов. Потом открываю одно поле. Фиксированный порядок — год, затем пробег. Для случайного вопроса беру среднее по {RANDOM_QUESTION_RUNS} запускам с начальными числами от {RANDOM_STATE} до {RANDOM_STATE + RANDOM_QUESTION_RUNS - 1}. Адаптивное правило выбирает вопрос по пользе в сегменте текущей оценки Ridge.",
+        "",
+        "| Начальный ввод | Объявлений | MAE до вопроса, USD | Фиксированный порядок | Случайный вопрос | По ожидаемой пользе |",
+        "| --- | ---: | ---: | ---: | ---: | ---: |",
+    ]
+    for label, scores in results.items():
+        notes.append(f"| {label} | {scores['count']} | {scores['before']:.2f} | {scores['fixed']:.2f} | {scores['random']:.2f} | {scores['adaptive']:.2f} |")
+    notes.append("")
+    counts = [f"{QUESTION_LABELS[field].lower()} — {adaptive_counts.get(field, 0)}" for field in QUESTION_FIELDS]
+    notes.append("Когда пропущены оба поля, адаптивное правило спросило " + ", ".join(counts) + ".")
+    notes.append("")
+    gap = results[main_scenario]["adaptive"] - results[main_scenario]["fixed"]
+    notes.append(f"Разница MAE между адаптивным и фиксированным порядком — {gap:+.2f} USD. Положительная разница означает преимущество фиксированного порядка.")
+    notes.append("")
+    notes.append("Для повтора я запускаю `python train.py --compare-questions`.")
+    notes.append("")
+
+    artifacts_folder.mkdir(parents=True, exist_ok=True)
+    report = artifacts_folder / "question-strategies.md"
+    report.write_text("\n".join(notes), encoding="utf-8")
+    save_question_plot(artifacts_folder, results[main_scenario])
+    print("\n".join(notes[8:]))
+    print(f"Сохранил таблицу в {report}")
+
+
+def save_question_plot(folder, scores):
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    figure, axis = plt.subplots(figsize=(7, 4.5), layout="constrained")
+    axis.plot([0, 1], [scores["before"], scores["fixed"]], "o-", label="Фиксированный порядок")
+    axis.plot([0, 1], [scores["before"], scores["random"]], "s--", label="Случайный вопрос")
+    axis.plot([0, 1], [scores["before"], scores["adaptive"]], "^:", label="По ожидаемой пользе")
+    axis.set(title="Прогноз без года и пробега", xlabel="Число уточняющих вопросов", ylabel="MAE, USD")
+    axis.set_xticks([0, 1])
+    axis.grid(axis="y", alpha=0.25)
+    axis.legend()
+    figure.savefig(folder / "question-strategies.png", dpi=180)
+    plt.close(figure)
 
 
 def evaluate_price_ranges(models, data, known_pairs, split_name):
@@ -581,13 +779,16 @@ def main():
     experiment.add_argument("--compare-features", action="store_true", help="Проверить дополнительные признаки.")
     experiment.add_argument("--compare-missing", action="store_true", help="Сравнить модели при неполном вводе.")
     experiment.add_argument("--price-range", action="store_true", help="Обучить и проверить границы цены.")
+    experiment.add_argument("--question-gains", action="store_true", help="Оценить пользу уточнения года и пробега.")
+    experiment.add_argument("--compare-questions", action="store_true", help="Сравнить способы выбора одного уточнения.")
     experiment.add_argument("--compare-ridge-features", action="store_true", help="Сравнить признаки Ridge на пяти разбиениях.")
     parser.add_argument("--figures", type=Path, help="Папка для графиков PNG.")
     parser.add_argument("--artifacts", type=Path, default=ARTIFACTS, help="Папка для модели и каталога.")
     args = parser.parse_args()
     compare_on_validation = args.baseline or args.compare_catboost
     compare_ridge = args.compare_ridge_features or args.figures is not None
-    if (compare_on_validation or args.compare_features or args.compare_missing or args.price_range) and args.figures:
+    if (compare_on_validation or args.compare_features or args.compare_missing or args.price_range
+            or args.question_gains or args.compare_questions) and args.figures:
         parser.error("--figures используется в сравнении признаков Ridge.")
 
     try:
@@ -595,6 +796,12 @@ def main():
         if compare_ridge or args.compare_features or args.compare_missing:
             columns += list(EXTRA_FEATURES)
         data = pd.read_csv(args.input, usecols=columns, keep_default_na=False)
+        if args.compare_questions:
+            compare_question_strategies(data, args.artifacts)
+            return
+        if args.question_gains:
+            estimate_question_gains(data, args.artifacts)
+            return
         if args.price_range:
             train_price_ranges(data, args.artifacts)
             return

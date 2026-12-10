@@ -49,6 +49,15 @@ def make_ridge(extra_features):
     ])
 
 
+def fit_ridge(train, extra_fields):
+    inputs = train[FEATURES + extra_fields].copy()
+    if extra_fields:
+        inputs[extra_fields] = inputs[extra_fields].replace("", UNKNOWN).fillna(UNKNOWN)
+    model = make_ridge(extra_fields)
+    model.fit(inputs, train[TARGET])
+    return model
+
+
 def split_experiment(data):
     # Оставляю те же тестовые объявления, что были в опыте с Ridge.
     train_and_validation, test = train_test_split(
@@ -245,11 +254,7 @@ def compare_missing_inputs(data):
     best = {}
     for label, extra in extra_sets:
         features = FEATURES + extra
-        ridge = make_ridge(extra)
-        ridge_inputs = train[features].copy()
-        if extra:
-            ridge_inputs[extra] = ridge_inputs[extra].replace("", UNKNOWN).fillna(UNKNOWN)
-        ridge.fit(ridge_inputs, train[TARGET])
+        ridge = fit_ridge(train, extra)
 
         # Все варианты объявления создаю после разбиения и беру только из обучения.
         variants, prices = [], []
@@ -400,7 +405,18 @@ def save_artifacts(folder, model, train, estimator, extra_fields):
         catalog_path.replace(folder / catalog_path.name)
 
 
-def compare_models(data, artifacts_folder=ARTIFACTS):
+def train_site_model(data, artifacts_folder):
+    # Беру то же обучение, что и в сравнении при неполном вводе.
+    train, _, _ = split_experiment(data)
+    extra_fields = []
+    model = fit_ridge(train, extra_fields)
+    save_artifacts(artifacts_folder, model, train, "ridge", extra_fields)
+    print(f"Модель для сайта: Ridge, {', '.join(FEATURES)}")
+    print(f"Объявлений для обучения: {len(train)}")
+    print(f"Сохранил модель и каталог в {artifacts_folder}")
+
+
+def compare_models(data):
     train, test = train_test_split(data, test_size=TEST_SIZE, random_state=RANDOM_STATE)
     if len(train) < 2 * N_SPLITS:
         raise ValueError("Для расчёта R² нужно хотя бы по два объявления в каждой складке")
@@ -444,18 +460,14 @@ def compare_models(data, artifacts_folder=ARTIFACTS):
 
     # Выбираю модель до проверки на отложенных данных.
     model = make_ridge(selected)
-    estimator = "ridge"
     if median_scores[0].mean() <= selected_scores[0].mean():
         model = median
-        estimator = "median"
         selected = []
         print("Выбранная модель: медиана")
     else:
         print("Выбранная модель: Ridge")
         print("Поля модели: " + ", ".join(FEATURES + selected))
     actual, predictions = evaluate_test(model, train, test)
-    save_artifacts(artifacts_folder, model, train, estimator, selected)
-    print(f"Сохранил модель и каталог в {artifacts_folder}")
     return results, actual, predictions
 
 
@@ -508,23 +520,25 @@ def save_figures(folder, results, actual, predictions):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Проверить, какие признаки улучшают прогноз.")
+    parser = argparse.ArgumentParser(description="Обучить модель для сайта или запустить сравнение.")
     parser.add_argument("--input", type=Path, default=PROCESSED_CSV)
     experiment = parser.add_mutually_exclusive_group()
     experiment.add_argument("--baseline", action="store_true", help="Сравнить Ridge и медиану на валидации.")
     experiment.add_argument("--compare-catboost", action="store_true", help="Сравнить CatBoost, Ridge и медиану.")
     experiment.add_argument("--compare-features", action="store_true", help="Проверить дополнительные признаки.")
     experiment.add_argument("--compare-missing", action="store_true", help="Сравнить модели при неполном вводе.")
+    experiment.add_argument("--compare-ridge-features", action="store_true", help="Сравнить признаки Ridge на пяти разбиениях.")
     parser.add_argument("--figures", type=Path, help="Папка для графиков PNG.")
     parser.add_argument("--artifacts", type=Path, default=ARTIFACTS, help="Папка для модели и каталога.")
     args = parser.parse_args()
     compare_on_validation = args.baseline or args.compare_catboost
+    compare_ridge = args.compare_ridge_features or args.figures is not None
     if (compare_on_validation or args.compare_features or args.compare_missing) and args.figures:
-        parser.error("--figures используется в основном режиме обучения.")
+        parser.error("--figures используется в сравнении признаков Ridge.")
 
     try:
         columns = FEATURES + [TARGET]
-        if not compare_on_validation:
+        if compare_ridge or args.compare_features or args.compare_missing:
             columns += list(EXTRA_FEATURES)
         data = pd.read_csv(args.input, usecols=columns, keep_default_na=False)
         if args.compare_missing:
@@ -536,9 +550,12 @@ def main():
         if compare_on_validation:
             compare_baseline(data, include_catboost=args.compare_catboost)
             return
-        results, actual, predictions = compare_models(data, args.artifacts)
-        if args.figures:
-            save_figures(args.figures, results, actual, predictions)
+        if compare_ridge:
+            results, actual, predictions = compare_models(data)
+            if args.figures:
+                save_figures(args.figures, results, actual, predictions)
+            return
+        train_site_model(data, args.artifacts)
     except FileNotFoundError:
         parser.exit(1, f"CSV не найден: {args.input}. Сначала запустите python prepare_data.py.\n")
     except ModuleNotFoundError as error:

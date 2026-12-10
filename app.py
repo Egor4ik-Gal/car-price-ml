@@ -2,10 +2,12 @@ from pickle import PickleError
 
 from flask import Flask, jsonify, render_template, request
 
+from import_cost import FX_CONFIG, calculate_import, load_exchange_rate
 from predict import ARTIFACTS, FormError, load_artifacts, predict_price
 
 
 MISSING_MODEL = "Модель недоступна. Запустите python train.py и перезапустите сайт."
+MISSING_RATE = "Настройки расчёта ввоза недоступны. Оценка в долларах остаётся доступной."
 CATEGORY_LABELS = {
     "transmission": "Коробка передач",
     "fuel": "Топливо",
@@ -14,7 +16,7 @@ CATEGORY_LABELS = {
 }
 
 
-def create_app(artifacts_folder=ARTIFACTS):
+def create_app(artifacts_folder=ARTIFACTS, fx_config=FX_CONFIG):
     app = Flask(__name__)
     model = None
     range_models = None
@@ -24,6 +26,11 @@ def create_app(artifacts_folder=ARTIFACTS):
         model, catalog = load_artifacts(artifacts_folder)
     except (OSError, ValueError, KeyError, EOFError, PickleError, ImportError, AttributeError):
         message = MISSING_MODEL
+
+    try:
+        exchange_rate = load_exchange_rate(fx_config)
+    except (OSError, ValueError, KeyError, TypeError):
+        exchange_rate = None
 
     if model is not None:
         try:
@@ -50,6 +57,8 @@ def create_app(artifacts_folder=ARTIFACTS):
             categories=catalog["categories"],
             category_labels=CATEGORY_LABELS,
             message=message,
+            exchange_rate=exchange_rate,
+            missing_rate=MISSING_RATE,
         )
 
     @app.post("/predict")
@@ -70,6 +79,18 @@ def create_app(artifacts_folder=ARTIFACTS):
 
         result["photo"] = None
         return jsonify(result)
+
+    @app.post("/import-estimate")
+    def import_estimate():
+        if exchange_rate is None:
+            return jsonify(message=MISSING_RATE), 503
+        form = request.get_json(silent=True)
+        if not isinstance(form, dict):
+            return jsonify(message="Передайте цену и расходы в формате JSON."), 400
+        try:
+            return jsonify(calculate_import(form, exchange_rate))
+        except ValueError as error:
+            return jsonify(message=str(error)), 400
 
     return app
 

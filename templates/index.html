@@ -4,24 +4,7 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Оценка цены автомобиля</title>
-    <style>
-        * { box-sizing: border-box; }
-        body { margin: 0; padding: 24px 16px; font: 1rem/1.5 system-ui, sans-serif; color: #363233; background: #f7f5f2; }
-        main { max-width: 36rem; margin: auto; }
-        h1 { line-height: 1.15; }
-        form, .result { padding: 20px; background: white; border: 1px solid #ded7d0; border-radius: 12px; }
-        label { display: block; margin-top: 12px; font-weight: 600; }
-        input, select, button { width: 100%; padding: 10px; font: inherit; border: 1px solid #a38976; border-radius: 6px; }
-        button { margin-top: 16px; border: 0; background: #613708; color: white; cursor: pointer; }
-        [aria-invalid="true"] { border-color: #a52020; }
-        .error { display: block; color: #a52020; }
-        .error:empty { display: none; }
-        .result { margin-top: 16px; }
-        .result h2 { margin: 0; font-size: 1rem; }
-        #price { display: block; margin-top: 4px; font-size: 2rem; }
-        #warning { margin-bottom: 0; }
-        #clarification { margin-top: 16px; }
-    </style>
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
     {% if not message %}
     <script id="catalog" type="application/json">{{ models_by_brand | tojson }}</script>
     <script src="{{ url_for('static', filename='app.js') }}" defer></script>
@@ -31,7 +14,7 @@
 <main>
     <h1>Оценка цены автомобиля</h1>
     {% if message %}
-    <p role="alert">{{ message }}</p>
+    <p class="notice" role="alert">{{ message }}</p>
     {% else %}
     <form id="car-form" action="{{ url_for('predict') }}" method="post" novalidate>
         <label for="brand">Марка</label>
@@ -48,15 +31,20 @@
         <datalist id="model-list"></datalist>
         <span class="error" id="model-error"></span>
 
-        <label for="year">Модельный год (необязательно)</label>
-        <input id="year" name="year" type="number" min="{{ ranges.year.min }}" max="{{ ranges.year.max }}"
-               placeholder="{{ ranges.year.min }}–{{ ranges.year.max }}" step="1" aria-describedby="year-error">
-        <span class="error" id="year-error"></span>
-
-        <label for="mileage_km">Пробег, км (необязательно)</label>
-        <input id="mileage_km" name="mileage_km" type="number" min="{{ ranges.mileage_km.min }}" max="{{ ranges.mileage_km.max }}"
-               placeholder="{{ ranges.mileage_km.min }}–{{ ranges.mileage_km.max }}" step="1" aria-describedby="mileage_km-error">
-        <span class="error" id="mileage_km-error"></span>
+        <div class="number-fields">
+            <div>
+                <label for="year">Модельный год <span class="optional">(необязательно)</span></label>
+                <input id="year" name="year" type="number" min="{{ ranges.year.min }}" max="{{ ranges.year.max }}"
+                       placeholder="{{ ranges.year.min }}–{{ ranges.year.max }}" step="1" aria-describedby="year-error">
+                <span class="error" id="year-error"></span>
+            </div>
+            <div>
+                <label for="mileage_km">Пробег, км <span class="optional">(необязательно)</span></label>
+                <input id="mileage_km" name="mileage_km" type="number" min="{{ ranges.mileage_km.min }}" max="{{ ranges.mileage_km.max }}"
+                       placeholder="{{ ranges.mileage_km.min }}–{{ ranges.mileage_km.max }}" step="1" aria-describedby="mileage_km-error">
+                <span class="error" id="mileage_km-error"></span>
+            </div>
+        </div>
 
         {% for field, choices in categories.items() %}
         <label for="{{ field }}">{{ category_labels[field] }}</label>
@@ -76,7 +64,15 @@
     </form>
 
     <section class="result" id="result" aria-live="polite" hidden>
-        <h2 id="result-title" tabindex="-1">Оценка цены объявления в США</h2>
+        <div class="result-header">
+            <h2 id="result-title" tabindex="-1">Оценка цены объявления в США</h2>
+            <label class="currency-switch">
+                <span aria-hidden="true">$</span>
+                <input id="result-currency" type="checkbox" role="switch" aria-label="Показывать цену в рублях">
+                <span class="switch-track" aria-hidden="true"></span>
+                <span aria-hidden="true">₽</span>
+            </label>
+        </div>
         <strong id="price"></strong>
         <p id="price-range" hidden>Ориентировочный диапазон — <span id="range-values"></span></p>
         <p id="defaults-used" hidden></p>
@@ -86,6 +82,27 @@
             <input id="clarification-answer" type="number" step="1" required>
             <button type="submit">Пересчитать цену</button>
         </form>
+        <section id="import-panel" aria-labelledby="result-title" hidden>
+            {% if exchange_rate %}
+            <p>1 USD = {{ exchange_rate.usd_rub | replace('.', ',') }} ₽</p>
+            <form id="import-form" action="{{ url_for('import_estimate') }}" method="post">
+                <label for="other-costs">Другие расходы, ₽ <span class="optional">(необязательно)</span></label>
+                <input id="other-costs" name="other_costs_rub" type="number" min="0" step="0.01">
+                <button type="submit">Пересчитать в рублях</button>
+                <p class="error" id="import-error" role="alert"></p>
+            </form>
+            <div id="import-result" aria-live="polite" hidden>
+                <dl class="import-breakdown">
+                    <dt>Цена по курсу</dt><dd id="import-price"></dd>
+                    <dt>Утильсбор (учебная сумма)</dt><dd id="import-fee"></dd>
+                    <dt>Другие расходы</dt><dd id="import-other"></dd>
+                </dl>
+                <p id="import-note" hidden>Без пошлин, доставки и оформления.</p>
+            </div>
+            {% else %}
+            <p>{{ missing_rate }}</p>
+            {% endif %}
+        </section>
     </section>
     {% endif %}
 </main>

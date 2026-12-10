@@ -164,6 +164,116 @@ def compare_features(data):
         print_error_groups(train, validation, catboost_predictions[name])
 
 
+def typical_values(group):
+    return {
+        "year": int(group["year"].mode().max()),
+        "mileage_km": round(group["mileage_km"].median()),
+    }
+
+
+def input_scenarios(data, features, extra_fields, include_available_extras=True):
+    hidden_numbers = [
+        ("Год и пробег", []),
+        ("Без года", ["year"]),
+        ("Без пробега", ["mileage_km"]),
+        ("Без года и пробега", ["year", "mileage_km"]),
+    ]
+    extra_options = (False, True) if include_available_extras else (False,)
+    for show_extras in extra_options:
+        for label, hidden in hidden_numbers:
+            suffix = "с допполями" if show_extras else "без допполей"
+            inputs = data[features].copy()
+            for field in hidden:
+                inputs[field] = float("nan")
+            if extra_fields:
+                if show_extras:
+                    inputs[extra_fields] = inputs[extra_fields].replace("", UNKNOWN).fillna(UNKNOWN)
+                else:
+                    inputs[extra_fields] = UNKNOWN
+            yield f"{label}, {suffix}", inputs
+
+
+def fill_typical_values(inputs, by_model, overall):
+    for field in NUMERIC_FEATURES:
+        missing = inputs[field].isna()
+        if not missing.any():
+            continue
+        values = []
+        for brand, name in zip(inputs.loc[missing, "brand"], inputs.loc[missing, "model"]):
+            values.append(by_model.get((brand, name), overall)[field])
+        inputs.loc[missing, field] = values
+
+
+def score_scenarios(model, sample, extra, by_model, overall, fill_numbers):
+    # Для формы отдельно считаю объявления с парой из обучающего каталога.
+    known = []
+    for brand, name in zip(sample["brand"], sample["model"]):
+        known.append((brand, name) in by_model)
+    if not any(known):
+        raise ValueError("В выборке нет моделей из обучающего каталога.")
+
+    scores = []
+    print(f"Сценарий | MAE на всех, USD | MAE для {sum(known)} объявлений с известной моделью, USD")
+    actual = sample[TARGET]
+    for label, inputs in input_scenarios(sample, FEATURES + extra, extra):
+        if fill_numbers:
+            fill_typical_values(inputs, by_model, overall)
+        predictions = model.predict(inputs)
+        all_mae = mean_absolute_error(actual, predictions)
+        known_mae = mean_absolute_error(actual[known], predictions[known])
+        scores.append(known_mae)
+        print(f"{label} | {all_mae:.2f} | {known_mae:.2f}")
+    return sum(scores) / len(scores)
+
+
+def compare_missing_inputs(data):
+    from catboost_model import make_catboost
+
+    train, validation, test = split_experiment(data)
+    by_model = {}
+    for pair, group in train.groupby(["brand", "model"]):
+        by_model[pair] = typical_values(group)
+    overall = typical_values(train)
+    # Наборы беру из опыта с дополнительными признаками.
+    extra_sets = [
+        ("Основа", []),
+        ("Все поля", list(EXTRA_FEATURES)),
+        ("Все поля без цвета", ["transmission", "fuel", "accident"]),
+    ]
+
+    print(f"Обучение: {len(train)}, валидация: {len(validation)}, тест: {len(test)}")
+    best = {}
+    for label, extra in extra_sets:
+        features = FEATURES + extra
+        ridge = make_ridge(extra)
+        ridge_inputs = train[features].copy()
+        if extra:
+            ridge_inputs[extra] = ridge_inputs[extra].replace("", UNKNOWN).fillna(UNKNOWN)
+        ridge.fit(ridge_inputs, train[TARGET])
+
+        # Все варианты объявления создаю после разбиения и беру только из обучения.
+        variants, prices = [], []
+        for _, inputs in input_scenarios(train, features, extra, include_available_extras=bool(extra)):
+            variants.append(inputs)
+            prices.append(train[TARGET])
+        catboost = make_catboost(CATEGORICAL_FEATURES + extra, RANDOM_STATE)
+        catboost.fit(pd.concat(variants, ignore_index=True), pd.concat(prices, ignore_index=True))
+
+        for name, model in (("Ridge", ridge), ("CatBoost", catboost)):
+            print(f"Валидация: {name}, {label.lower()}")
+            score = score_scenarios(model, validation, extra, by_model, overall, name == "Ridge")
+            print(f"Средняя MAE по сценариям для известных пар: {score:.2f} USD")
+            if name not in best or score < best[name][0]:
+                best[name] = (score, label, extra, model)
+
+    winner = min(best, key=lambda name: best[name][0])
+    print(f"Выбор по валидации: {winner}, {best[winner][1].lower()}")
+    for name, (_, label, extra, model) in best.items():
+        print(f"Тест: {name}, {label.lower()}")
+        score = score_scenarios(model, test, extra, by_model, overall, name == "Ridge")
+        print(f"Средняя MAE по сценариям для известных пар: {score:.2f} USD")
+
+
 def measure(model, train, folds):
     features = train.drop(columns=TARGET)
     scores = cross_validate(
@@ -251,10 +361,7 @@ def save_artifacts(folder, model, train, estimator, extra_fields):
                 "min": float(group[field].min()),
                 "max": float(group[field].max()),
             }
-        defaults = {
-            "year": int(group["year"].mode().max()),
-            "mileage_km": round(group["mileage_km"].median()),
-        }
+        defaults = typical_values(group)
         pairs.append({
             "brand": brand, "model": name, "count": len(group),
             "ranges": ranges, "defaults": defaults,
@@ -407,11 +514,12 @@ def main():
     experiment.add_argument("--baseline", action="store_true", help="Сравнить Ridge и медиану на валидации.")
     experiment.add_argument("--compare-catboost", action="store_true", help="Сравнить CatBoost, Ridge и медиану.")
     experiment.add_argument("--compare-features", action="store_true", help="Проверить дополнительные признаки.")
+    experiment.add_argument("--compare-missing", action="store_true", help="Сравнить модели при неполном вводе.")
     parser.add_argument("--figures", type=Path, help="Папка для графиков PNG.")
     parser.add_argument("--artifacts", type=Path, default=ARTIFACTS, help="Папка для модели и каталога.")
     args = parser.parse_args()
     compare_on_validation = args.baseline or args.compare_catboost
-    if (compare_on_validation or args.compare_features) and args.figures:
+    if (compare_on_validation or args.compare_features or args.compare_missing) and args.figures:
         parser.error("--figures используется в основном режиме обучения.")
 
     try:
@@ -419,6 +527,9 @@ def main():
         if not compare_on_validation:
             columns += list(EXTRA_FEATURES)
         data = pd.read_csv(args.input, usecols=columns, keep_default_na=False)
+        if args.compare_missing:
+            compare_missing_inputs(data)
+            return
         if args.compare_features:
             compare_features(data)
             return

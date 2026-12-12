@@ -24,7 +24,7 @@ def create_app(artifacts_folder=ARTIFACTS, fx_config=FX_CONFIG):
     message = ""
     try:
         model, catalog = load_artifacts(artifacts_folder)
-    except (OSError, ValueError, KeyError, EOFError, PickleError, ImportError, AttributeError):
+    except (OSError, ValueError, KeyError, EOFError, PickleError, ImportError, AttributeError, TypeError, OverflowError):
         message = MISSING_MODEL
 
     try:

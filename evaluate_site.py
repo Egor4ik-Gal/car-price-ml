@@ -1,0 +1,51 @@
+"""Проверка обученного сайта на тестовой части исходной таблицы."""
+from collections import Counter
+from statistics import mean, median
+
+import pandas as pd
+
+from app import app
+from prepare_data import PROCESSED_CSV
+from train import split_experiment
+
+
+def evaluate(client, test, fields):
+    statuses = Counter()
+    errors = {}
+    inside = []
+    for car in test.itertuples():
+        form = {"brand": car.brand, "model": car.model}
+        for field in fields:
+            form[field] = round(getattr(car, field))
+        response = client.post("/predict", json=form)
+        statuses[response.status_code] += 1
+        result = response.get_json()
+        if response.status_code in (400, 422):
+            continue
+        if response.status_code != 200:
+            raise RuntimeError(f"Ошибка /predict ({response.status_code}): {result}")
+        errors[car.Index] = abs(result["price_usd"] - car.price_usd)
+        if "price_range" in result:
+            bounds = result["price_range"]
+            inside.append(bounds["lower_usd"] <= car.price_usd <= bounds["upper_usd"])
+
+    print(f"HTTP: {dict(sorted(statuses.items()))}")
+    if errors:
+        print(f"MAE: {mean(errors.values()):.2f} USD, медиана ошибки: {median(errors.values()):.2f} USD")
+    if inside:
+        print(f"Цена внутри диапазона: {sum(inside)} из {len(inside)} ({mean(inside):.1%})")
+    return errors
+
+
+def main():
+    data = pd.read_csv(PROCESSED_CSV, keep_default_na=False)
+    _, _, test = split_experiment(data)
+    client = app.test_client()
+    print(f"Тестовых объявлений: {len(test)}. Перед проверкой обучите модели на этом же CSV.")
+    for fields in [(), ("year",), ("mileage_km",), ("year", "mileage_km")]:
+        print("Ввод: " + ", ".join(("brand", "model", *fields)))
+        evaluate(client, test, fields)
+
+
+if __name__ == "__main__":
+    main()

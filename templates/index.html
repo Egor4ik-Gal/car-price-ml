@@ -84,7 +84,8 @@
         </form>
         <section id="import-panel" aria-labelledby="result-title" hidden>
             {% if exchange_rate %}
-            <p>1 USD = {{ exchange_rate.usd_rub | replace('.', ',') }} ₽</p>
+            <p>1 USD = {{ exchange_rate.usd_rub | replace('.', ',') }} ₽
+                на <time datetime="{{ exchange_rate.rate_date }}">{{ exchange_rate.rate_date }}</time></p>
             <form id="import-form" action="{{ url_for('import_estimate') }}" method="post">
                 <label for="other-costs">Другие расходы, ₽ <span class="optional">(необязательно)</span></label>
                 <input id="other-costs" name="other_costs_rub" type="number" min="0" step="0.01">

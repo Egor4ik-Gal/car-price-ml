@@ -45,7 +45,35 @@ def load_artifacts(folder=ARTIFACTS):
         raise ValueError("Сохранённую модель нужно переобучить.") from error
     if saved.get("model_id") != catalog.get("model_id"):
         raise ValueError("Модель и каталог из разных запусков. Запустите python train.py.")
+    if not catalog.get("model_id") or not callable(getattr(saved.get("model"), "predict", None)):
+        raise ValueError("Некорректная модель. Запустите python train.py.")
+    validate_catalog(catalog)
     return saved["model"], catalog
+
+
+def validate_catalog(catalog):
+    if not isinstance(catalog.get("pairs"), list) or not catalog["pairs"]:
+        raise ValueError("Пустой каталог.")
+    if not isinstance(catalog.get("categories"), dict) or not catalog.get("estimator"):
+        raise ValueError("Нет описания модели.")
+    if catalog["rare_model_limit"] < 1 or not isinstance(catalog["features"], list):
+        raise ValueError("Неверные параметры модели.")
+    for field in ("year", "mileage_km"):
+        limits = catalog["ranges"][field]
+        if limits["min"] > limits["max"]:
+            raise ValueError("Неверные границы ввода.")
+    for pair in catalog["pairs"]:
+        if not all(isinstance(pair[key], str) and pair[key] for key in ("brand", "model")) or pair["count"] < 1:
+            raise ValueError("Некорректная запись каталога.")
+        for field in ("year", "mileage_km"):
+            if not within_pair_range(pair, field, pair["defaults"][field]):
+                raise ValueError("Некорректная подстановка в каталоге.")
+
+
+def within_pair_range(pair, field, value):
+    # В форме и в подстановках пробег указан с точностью до километра.
+    limits = pair["ranges"][field]
+    return round(limits["min"]) <= value <= round(limits["max"])
 
 
 def find_pair(brand, model_name, pairs):
@@ -137,8 +165,7 @@ def predict_price(form, model, catalog, range_models=None):
     for field in ("year", "mileage_km"):
         if field in defaults_used:
             continue
-        limits = pair["ranges"][field]
-        if not limits["min"] <= row[field] <= limits["max"]:
+        if not within_pair_range(pair, field, row[field]):
             warnings.append("Для такой комбинации мало примеров.")
             break
 

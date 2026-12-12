@@ -229,7 +229,7 @@ def score_scenarios(model, sample, extra, by_model, overall, fill_numbers):
     scores = []
     print(f"Сценарий | MAE на всех, USD | MAE для {sum(known)} объявлений с известной моделью, USD")
     actual = sample[TARGET]
-    for label, inputs in input_scenarios(sample, FEATURES + extra, extra):
+    for label, inputs in input_scenarios(sample, FEATURES + extra, extra, include_available_extras=bool(extra)):
         if fill_numbers:
             fill_typical_values(inputs, by_model, overall)
         predictions = model.predict(inputs)

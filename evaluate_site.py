@@ -2,11 +2,8 @@
 from collections import Counter
 from statistics import mean, median
 
-import pandas as pd
-
 from app import app
-from prepare_data import PROCESSED_CSV
-from train import split_experiment
+from train import load_data, split_experiment
 
 
 def evaluate(client, test, fields):
@@ -38,13 +35,14 @@ def evaluate(client, test, fields):
 
 
 def main():
-    data = pd.read_csv(PROCESSED_CSV, keep_default_na=False)
-    _, _, test = split_experiment(data)
+    # Весь тест считаем пакетно. Здесь проверяем путь от формы до ответа Flask.
+    _, _, _, test = split_experiment(load_data())
+    sample = test.sample(n=min(100, len(test)), random_state=42)
     client = app.test_client()
-    print(f"Тестовых объявлений: {len(test)}. Перед проверкой обучите модели на этом же CSV.")
+    print(f"Для проверки сайта выбрано объявлений: {len(sample)}")
     for fields in [(), ("year",), ("mileage_km",), ("year", "mileage_km")]:
         print("Ввод: " + ", ".join(("brand", "model", *fields)))
-        evaluate(client, test, fields)
+        evaluate(client, sample, fields)
 
 
 if __name__ == "__main__":

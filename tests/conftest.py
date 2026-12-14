@@ -1,13 +1,15 @@
 import json
+from shutil import copytree
 
 import pandas as pd
 import pytest
 
-from train import fit_ridge, save_artifacts
+from train import fit, save_artifacts
 
 
-@pytest.fixture
-def model_folder(tmp_path):
+@pytest.fixture(scope="session")
+def trained_folder(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp("trained")
     data = pd.DataFrame({
         "brand": ["Toyota"] * 4,
         "model": ["Corolla"] * 4,
@@ -16,8 +18,16 @@ def model_folder(tmp_path):
         "price_usd": [9_000, 13_000, 17_000, 21_000],
     })
     folder = tmp_path / "model"
-    save_artifacts(folder, fit_ridge(data, []), data, "ridge", [])
+    data["family"] = "Corolla"
+    data = pd.concat([data] * 6, ignore_index=True)
+    model, _ = fit(data.iloc[:16], data.iloc[16:20], data.iloc[20:])
+    save_artifacts(folder, model, data.iloc[:16])
     return folder
+
+
+@pytest.fixture
+def model_folder(tmp_path, trained_folder):
+    return copytree(trained_folder, tmp_path / "model")
 
 
 @pytest.fixture

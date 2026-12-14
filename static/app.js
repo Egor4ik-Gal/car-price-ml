@@ -15,6 +15,7 @@ const importError = document.querySelector("#import-error");
 const resultTitle = document.querySelector("#result-title");
 const price = document.querySelector("#price");
 const priceRange = document.querySelector("#price-range");
+const median = document.querySelector("#market-median");
 const modelsByBrand = JSON.parse(document.querySelector("#catalog").textContent);
 const priceFormat = new Intl.NumberFormat("ru-RU", {
     style: "currency",
@@ -44,6 +45,7 @@ function showModels() {
 }
 
 function clearFeedback() {
+    formError.textContent = "";
     resultCard.hidden = true;
     questionForm.hidden = true;
     questionField = "";
@@ -74,6 +76,9 @@ function showPrice() {
     const inRubles = currency.checked;
     importPanel.hidden = !inRubles;
     const format = inRubles ? rubFormat : priceFormat;
+    median.hidden = inRubles;
+    median.textContent = "Медиана по этой комплектации за все модельные годы: " +
+        priceFormat.format(prediction.median_usd) + ".";
     let amount;
     let range;
     if (inRubles) {
@@ -81,9 +86,7 @@ function showPrice() {
         amount = importEstimate?.total_rub;
         range = importEstimate?.price_range;
     } else {
-        resultTitle.textContent = prediction.estimator === "median"
-            ? "Медиана выборки"
-            : "Оценка цены объявления в США";
+        resultTitle.textContent = "Прогноз цены объявления в США (CatBoost)";
         amount = prediction.price_usd;
         range = prediction.price_range;
     }
@@ -219,28 +222,12 @@ async function requestPrediction(answeredQuestion = false) {
         }
 
         prediction = result;
-        const defaults = [];
-        if ("year" in result.defaults_used) {
-            defaults.push("год " + result.defaults_used.year);
-        }
-        if ("mileage_km" in result.defaults_used) {
-            defaults.push("пробег " + result.defaults_used.mileage_km.toLocaleString("ru-RU") + " км");
-        }
-        const defaultsUsed = document.querySelector("#defaults-used");
-        defaultsUsed.textContent = "Для расчёта я взял " + defaults.join(" и ") + ".";
-        defaultsUsed.hidden = defaults.length === 0;
+        document.querySelector("#listing-count").textContent = result.listing_count;
         const warning = document.querySelector("#warning");
         warning.textContent = result.warning;
         warning.hidden = result.warning === "";
-        if (!answeredQuestion) {
-            // Если пропущены оба поля, сначала спрашиваю год.
-            for (const field of ["year", "mileage_km"]) {
-                if (field in result.defaults_used) {
-                    questionField = field;
-                    break;
-                }
-            }
-        }
+        // После ответа показываем новый прогноз без второго вопроса.
+        questionField = answeredQuestion ? "" : result.question;
         if (questionField) {
             const input = form.elements.namedItem(questionField);
             questionLabel.textContent = questionField === "year"

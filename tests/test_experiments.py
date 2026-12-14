@@ -1,7 +1,8 @@
+import numpy as np
 import pandas as pd
 import pytest
 
-from catboost_model import predict_price_bounds
+from catboost_model import quantile_bounds, training_features
 from clarifications import QUESTION_FIELDS, choose_question
 from predict import within_pair_range
 from train import FEATURES, available_question_predictions, input_scenarios, split_experiment
@@ -9,14 +10,14 @@ from train import FEATURES, available_question_predictions, input_scenarios, spl
 
 def test_hidden_variants_stay_in_original_split():
     data = pd.DataFrame({name: range(100) for name in FEATURES})
-    train, validation, test = split_experiment(data)
-    assert (len(train), len(validation), len(test)) == (60, 20, 20)
-    variants = list(input_scenarios(train, FEATURES, [], include_available_extras=False))
+    train, validation, calibration, test = split_experiment(data)
+    assert (len(train), len(validation), len(calibration), len(test)) == (80, 5, 5, 10)
+    variants = list(input_scenarios(train))
     assert len(variants) == 4
-    for _, inputs in variants:
+    for _, _, inputs in variants:
         assert inputs.index.equals(train.index)
-        assert inputs.index.intersection(validation.index.union(test.index)).empty
-    assert variants[-1][1][list(QUESTION_FIELDS)].isna().all().all()
+        assert inputs.index.intersection(validation.index.union(calibration.index).union(test.index)).empty
+    assert variants[-1][2][list(QUESTION_FIELDS)].isna().all().all()
     assert not train.isna().any().any()
 
 
@@ -42,16 +43,27 @@ def test_question_uses_segment_only_when_large_enough(count, expected):
     assert choose_question((), 20_000, gains) is None
 
 
-def test_crossed_quantiles_are_sorted_and_clipped():
+def test_crossed_quantiles_are_sorted():
     class Fixed:
-        def __init__(self, price):
-            self.price = price
-
         def predict(self, inputs):
-            return [self.price] * len(inputs)
+            return np.log([[90, 10]])
 
-    bounds = predict_price_bounds([Fixed(90), Fixed(-10)], pd.DataFrame(index=[7]))
-    assert bounds.loc[7].to_dict() == {"lower_usd": 0, "upper_usd": 90, "crossed": True}
+    lower, upper = quantile_bounds(Fixed(), pd.DataFrame(index=[7]))
+    assert lower[0] == pytest.approx(10)
+    assert upper[0] == pytest.approx(90)
+
+
+def test_training_features_exclude_own_price():
+    cars = pd.DataFrame({
+        "brand": "Toyota", "model": "Corolla", "year": 2019,
+        "mileage_km": 50000, "price_usd": range(10000, 10010),
+    })
+    families = {("Toyota", "Corolla"): "Corolla"}
+    before, _ = training_features(cars, families)
+    cars.loc[5, "price_usd"] = 100000
+    after, _ = training_features(cars, families)
+    pd.testing.assert_series_equal(before.loc[5], after.loc[5])
+    assert before.loc[5, "variant_size"] == 8
 
 
 def test_rounded_distance_is_valid_for_single_car():

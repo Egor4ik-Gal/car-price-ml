@@ -1,36 +1,33 @@
-import csv
-from datetime import date
-
+import duckdb
+import pandas as pd
 import pytest
 
 from prepare_data import prepare_data
 
 
-@pytest.mark.parametrize("mileage_column", ["milage", "mileage"])
-def test_prepare_converts_miles_keeps_optional_missing_and_filters_bad_rows(tmp_path, mileage_column):
-    source = tmp_path / "raw.csv"
-    output = tmp_path / "processed" / "cars.csv"
-    source.write_text(
-        f"brand,model,model_year,{mileage_column},fuel_type,transmission,ext_col,accident,price\n"
-        ' Toyota , Corolla ,2020,"1,000 mi.",,Automatic,White,,"$12,500"\n'
-        ' Toyota , Corolla ,2020,"1,000 mi.",,Automatic,White,,"$12,500"\n'
-        'Honda,Civic,2020,,Gasoline,Automatic,Black,None,$12000\n'
-        'Honda,Civic,2020,1000 mi,Gasoline,Automatic,Black,None,\n',
-        encoding="utf-8",
-    )
-
-    prepare_data(source, output, date(2026, 12, 10))
-
-    with output.open(encoding="utf-8", newline="") as file:
-        rows = list(csv.DictReader(file))
-    assert rows == [{
-        "brand": "Toyota",
-        "model": "Corolla",
-        "year": "2020",
-        "mileage_km": "1609.344",
-        "transmission": "автомат",
-        "fuel": "не указано",
-        "color": "белый",
-        "accident": "не указано",
-        "price_usd": "12500.0",
-    }]
+def test_prepare_converts_miles_keeps_optional_missing_and_filters_bad_rows(tmp_path):
+    source = tmp_path / "raw.parquet"
+    output = tmp_path / "processed" / "cars.parquet"
+    car = {
+        "make": " Toyota ", "model": " Corolla ", "trim": " LE ", "year": 2020,
+        "stock_type": "Used", "vin": "1ABCDEFGH23456789", "price_usd": 12500,
+        "mileage_miles": 1000, "fuel": None, "transmission": "Automatic",
+        "exterior_color": "White", "drivetrain": "FWD", "body_type": "Sedan",
+        "first_seen_at": "2026-10-17", "last_checked_at": "2026-10-18",
+    }
+    rows = [
+        car, {**car, "price_usd": 14000, "last_checked_at": "2026-10-17"},
+        {**car, "vin": "invalid"}, {**car, "vin": "2" * 17, "stock_type": "New"},
+        {**car, "vin": "3" * 17, "price_usd": 0}, {**car, "vin": "4" * 17, "mileage_miles": None},
+    ]
+    with duckdb.connect() as db:
+        db.from_df(pd.DataFrame(rows).assign(id=range(len(rows)))).write_parquet(str(source))
+    prepare_data(source, output)
+    with duckdb.connect() as db:
+        assert db.read_parquet(str(output)).df().to_dict("records") == [{
+            "brand": "Toyota", "model": "Corolla LE", "family": "Corolla", "year": 2020,
+            "mileage_km": 1609, "price_usd": 12500, "fuel": "", "transmission": "automatic",
+            "color": "white", "drivetrain": "fwd", "body_type": "sedan",
+        }]
+    with pytest.raises(ValueError):
+        prepare_data(source, source)

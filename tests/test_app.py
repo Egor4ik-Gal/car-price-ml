@@ -1,4 +1,4 @@
-import json
+import joblib
 
 import pandas as pd
 import pytest
@@ -20,16 +20,17 @@ def test_flask_predict_and_import_use_the_same_usd_price(client):
     prediction = client.post("/predict", json=CAR)
     assert prediction.status_code == 200
     data = prediction.get_json()
-    assert data["defaults_used"] == {"year": 2019, "mileage_km": 70_000}
-    assert "price_range" not in data
+    assert data["missing_fields"] == ["year", "mileage_km"]
+    assert data["question"] in data["missing_fields"]
+    assert data["price_range"]["lower_usd"] <= data["price_usd"] <= data["price_range"]["upper_usd"]
 
     estimate = client.post("/import-estimate", json={
         "price_usd": data["price_usd"], "other_costs_rub": 1_500,
     })
     assert estimate.status_code == 200
     result = estimate.get_json()
-    assert result["price_rub"] == 37_500
-    assert result["total_rub"] == 89_000
+    assert result["price_rub"] == round(data["price_usd"] * 2.5)
+    assert result["total_rub"] == result["price_rub"] + 51_500
     assert result["rate_date"] == "2026-12-10"
 
 
@@ -77,10 +78,10 @@ def test_unavailable_rate_does_not_stop_dollar_prediction(tmp_path, model_folder
 
 
 def test_incomplete_catalog_disables_only_prediction(model_folder, rate_file):
-    path = model_folder / "catalog.json"
-    catalog = json.loads(path.read_text(encoding="utf-8"))
-    del catalog["pairs"][0]["defaults"]
-    path.write_text(json.dumps(catalog), encoding="utf-8")
+    path = model_folder / "market.joblib"
+    saved = joblib.load(path)
+    saved["catalog"]["pairs"].clear()
+    joblib.dump(saved, path)
     client = create_app(model_folder, rate_file).test_client()
     assert client.post("/predict", json=CAR).status_code == 503
     assert client.post("/import-estimate", json={"price_usd": 100}).status_code == 200
@@ -89,7 +90,8 @@ def test_incomplete_catalog_disables_only_prediction(model_folder, rate_file):
 def test_evaluation_reports_rejected_cars_separately(client, capsys):
     data = pd.DataFrame([{**CAR, "price_usd": 16_000}, {**CAR, "model": "Unknown", "price_usd": 1}])
     errors = evaluate(client, data, ())
-    assert errors == pytest.approx({0: 1_000})
+    assert set(errors) == {0}
+    assert errors[0] == pytest.approx(abs(16_000 - client.post("/predict", json=CAR).json["price_usd"]))
     assert "200: 1, 400: 1" in capsys.readouterr().out
 
 

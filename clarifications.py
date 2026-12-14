@@ -1,6 +1,5 @@
 QUESTION_FIELDS = ("year", "mileage_km")
 QUESTION_LABELS = {"year": "Год", "mileage_km": "Пробег"}
-QUESTION_GAINS_FILE = "question-gains.json"
 MIN_GROUP_SIZE = 30
 
 

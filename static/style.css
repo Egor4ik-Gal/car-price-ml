@@ -155,7 +155,7 @@ button:hover { background: var(--ochre); }
     overflow-wrap: anywhere;
 }
 
-#range-values { font-weight: 650; }
+#range-values { display: block; font-size: 1.2rem; font-weight: 650; }
 
 #clarification {
     margin-top: 16px;

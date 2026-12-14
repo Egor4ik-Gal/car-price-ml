@@ -26,7 +26,7 @@
         </select>
         <span class="error" id="brand-error"></span>
 
-        <label for="model">Модель</label>
+        <label for="model">Модель и комплектация</label>
         <input id="model" name="model" list="model-list" autocomplete="off" required disabled aria-describedby="model-error">
         <datalist id="model-list"></datalist>
         <span class="error" id="model-error"></span>
@@ -46,26 +46,13 @@
             </div>
         </div>
 
-        {% for field, choices in categories.items() %}
-        <label for="{{ field }}">{{ category_labels[field] }}</label>
-        <select id="{{ field }}" name="{{ field }}" aria-describedby="{{ field }}-error">
-            <option value="">Не указано</option>
-            {% for choice in choices %}
-            {% if choice != "не указано" %}
-            <option value="{{ choice }}">{{ choice }}</option>
-            {% endif %}
-            {% endfor %}
-        </select>
-        <span class="error" id="{{ field }}-error"></span>
-        {% endfor %}
-
         <button type="submit">Оценить цену</button>
         <p class="error" id="form-error" role="alert"></p>
     </form>
 
     <section class="result" id="result" aria-live="polite" hidden>
         <div class="result-header">
-            <h2 id="result-title" tabindex="-1">Оценка цены объявления в США</h2>
+            <h2 id="result-title" tabindex="-1">Прогноз цены объявления в США (CatBoost)</h2>
             <label class="currency-switch">
                 <span aria-hidden="true">$</span>
                 <input id="result-currency" type="checkbox" role="switch" aria-label="Показывать цену в рублях">
@@ -74,9 +61,11 @@
             </label>
         </div>
         <strong id="price"></strong>
-        <p id="price-range" hidden>Ориентировочный диапазон — <span id="range-values"></span></p>
-        <p id="defaults-used" hidden></p>
-        <p id="warning" hidden></p>
+        <p id="price-range" hidden>Ориентировочный диапазон<strong id="range-values"></strong></p>
+        <p id="market-median" hidden></p>
+        <p>Объявлений этой комплектации в обучении: <strong id="listing-count"></strong>.
+            <span id="warning" hidden></span>
+        </p>
         <form id="clarification" hidden>
             <label for="clarification-answer" id="clarification-label">Уточнение</label>
             <input id="clarification-answer" type="number" step="1" required>

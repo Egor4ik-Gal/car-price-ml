@@ -3,8 +3,8 @@ import joblib
 import pandas as pd
 import pytest
 
-from app import create_app
-from evaluate_site import evaluate
+from car_price_ml.app import create_app
+from car_price_ml.evaluate_site import evaluate
 
 
 CAR = {"brand": "Toyota", "model": "Corolla"}

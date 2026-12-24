@@ -4,7 +4,7 @@ from shutil import copytree
 import pandas as pd
 import pytest
 
-from train import fit, save_artifacts
+from car_price_ml.train import fit, save_artifacts
 
 
 @pytest.fixture(scope="session")

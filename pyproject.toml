@@ -1,0 +1,40 @@
+[project]
+name = "car-price-ml"
+version = "0.1.0"
+description = "Оценка цены подержанного автомобиля"
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "Flask==3.1.0",
+    "catboost==1.2.10",
+    "joblib==1.4.2",
+    "matplotlib==3.9.4",
+    "numpy==2.2.6",
+    "pandas==2.2.3",
+    "scikit-learn==1.6.1",
+    "scipy==1.15.3",
+    "duckdb==2.0.1",
+]
+
+[dependency-groups]
+dev = ["pytest==8.3.5"]
+
+[project.scripts]
+car-price = "car_price_ml.app:main"
+car-prepare = "car_price_ml.prepare_data:main"
+car-train = "car_price_ml.train:main"
+car-evaluate = "car_price_ml.evaluate_site:main"
+
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["car_price_ml"]
+py-modules = ["catboost_model"]
+
+[tool.setuptools.package-data]
+car_price_ml = ["templates/*", "static/*", "config/*.json"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

@@ -2,10 +2,10 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from catboost_model import quantile_bounds, training_features
-from clarifications import QUESTION_FIELDS, choose_question
-from predict import within_pair_range
-from train import FEATURES, available_question_predictions, input_scenarios, split_experiment
+from car_price_ml.catboost_model import quantile_bounds, training_features
+from car_price_ml.clarifications import QUESTION_FIELDS, choose_question
+from car_price_ml.predict import within_pair_range
+from car_price_ml.train import FEATURES, available_question_predictions, input_scenarios, split_experiment
 
 
 def test_hidden_variants_stay_in_original_split():

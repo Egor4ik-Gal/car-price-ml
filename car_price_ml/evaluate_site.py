@@ -1,9 +1,10 @@
 """Проверка обученного сайта на тестовой части исходной таблицы."""
+import logging
 from collections import Counter
 from statistics import mean, median
 
-from app import app
-from train import load_data, split_experiment
+from car_price_ml.app import create_app
+from car_price_ml.train import load_data, split_experiment
 
 
 def evaluate(client, test, fields):
@@ -35,10 +36,11 @@ def evaluate(client, test, fields):
 
 
 def main():
+    logging.basicConfig(level=logging.INFO)
     # Весь тест считаем пакетно. Здесь проверяем путь от формы до ответа Flask.
     _, _, _, test = split_experiment(load_data())
     sample = test.sample(n=min(100, len(test)), random_state=42)
-    client = app.test_client()
+    client = create_app().test_client()
     print(f"Для проверки сайта выбрано объявлений: {len(sample)}")
     for fields in [(), ("year",), ("mileage_km",), ("year", "mileage_km")]:
         print("Ввод: " + ", ".join(("brand", "model", *fields)))

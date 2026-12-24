@@ -2,7 +2,7 @@ import duckdb
 import pandas as pd
 import pytest
 
-from prepare_data import prepare_data
+from car_price_ml.prepare_data import prepare_data
 
 
 def test_prepare_converts_miles_keeps_optional_missing_and_filters_bad_rows(tmp_path):

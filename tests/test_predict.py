@@ -2,7 +2,7 @@ import joblib
 
 import pytest
 
-from predict import FormError, load_artifacts, predict_price
+from car_price_ml.predict import FormError, load_artifacts, predict_price
 
 
 def test_saved_catboost_predicts_from_brand_and_model(model_folder):

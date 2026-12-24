@@ -1,5 +1,6 @@
 """Обучение модели для сайта и воспроизводимые эксперименты."""
 import argparse
+import logging
 import math
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -15,11 +16,12 @@ from sklearn.model_selection import train_test_split
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import OneHotEncoder, StandardScaler
 
-from catboost_model import FEATURES, NUMBERS, MarketModel, hide_inputs, make_model, quantile_bounds, training_features
-from clarifications import QUESTION_FIELDS, choose_question, price_segment, scenario_key
-from prepare_data import EXTRAS, PROCESSED, ROOT
+from car_price_ml.catboost_model import FEATURES, NUMBERS, MarketModel, hide_inputs, make_model, quantile_bounds, training_features
+from car_price_ml.clarifications import QUESTION_FIELDS, choose_question, price_segment, scenario_key
+from car_price_ml.prepare_data import EXTRAS, PROCESSED, ROOT
 
 
+logger = logging.getLogger(__name__)
 ARTIFACTS = ROOT / "artifacts/market"
 RANDOM_STATE = 42
 TEST_SIZE = 0.2
@@ -353,6 +355,7 @@ def fit(train, calibration, selection):
 
 
 def main():
+    logging.basicConfig(level=logging.INFO)
     parser = argparse.ArgumentParser(description=__doc__)
     experiment = parser.add_mutually_exclusive_group()
     experiment.add_argument("--baseline", action="store_true", help="Сравнить медиану и Ridge.")
@@ -363,9 +366,10 @@ def main():
     parser.add_argument("--output", "--artifacts", type=Path, default=ARTIFACTS)
     args = parser.parse_args()
     if not args.input.is_file():
-        parser.error("Сначала запустите python prepare_data.py")
+        parser.error("Сначала запустите python -m uv run car-prepare")
     train, selection, calibration, test = split_experiment(load_data(args.input))
-    print("Обучение, сравнение, калибровка, тест:", len(train), len(selection), len(calibration), len(test))
+    logger.info("Обучение: %d, сравнение: %d, калибровка: %d, тест: %d",
+                len(train), len(selection), len(calibration), len(test))
     if args.baseline or args.compare_features:
         # Эти опыты не требуют обучения CatBoost и не меняют модель сайта.
         valid = known(selection, set(zip(train.brand, train.model)))
@@ -376,14 +380,14 @@ def main():
             compare_features(train, valid, ridge, args.output)
         return
     if args.compare_questions:
-        from predict import load_artifacts
+        from car_price_ml.predict import load_artifacts
         model, _ = load_artifacts(args.output)
         scores = compare_question_strategies(model, known(test, model.families))
         save(args.output, "questions", [{"strategy": k, "MAE": v} for k, v in scores.items()])
         return
     model, x = fit(train, calibration, selection)
     save_artifacts(args.output, model, train)
-    print("Модель сохранена в", args.output)
+    logger.info("Модель сохранена в %s", args.output)
     if args.experiments:
         run_experiments(train, selection, test, model, x, args.output)
 

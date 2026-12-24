@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from import_cost import calculate_import, load_exchange_rate
+from car_price_ml.import_cost import calculate_import, load_exchange_rate
 
 
 def test_import_calculates_with_unrounded_price_and_converts_range(rate_file):

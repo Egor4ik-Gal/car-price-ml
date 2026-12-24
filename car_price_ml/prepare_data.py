@@ -1,12 +1,14 @@
 """Проверка и подготовка выгрузки Cars.com."""
 import argparse
 import hashlib
+import logging
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import duckdb
 
-ROOT = Path(__file__).resolve().parent
+logger = logging.getLogger(__name__)
+ROOT = Path.cwd()
 RAW = ROOT / "data/raw/cars.parquet"
 PROCESSED = ROOT / "data/processed/market.parquet"
 EXTRAS = ["fuel", "transmission", "color", "drivetrain", "body_type"]
@@ -15,6 +17,7 @@ EXTRAS = ["fuel", "transmission", "color", "drivetrain", "body_type"]
 def prepare_data(source=RAW, destination=PROCESSED):
     if source.resolve() == destination.resolve():
         raise ValueError("Исходный файл и результат должны иметь разные пути.")
+    logger.info("Подготовка данных из %s", source)
     with source.open("rb") as stream:
         print("SHA-256", hashlib.file_digest(stream, "sha256").hexdigest())
     destination.parent.mkdir(parents=True, exist_ok=True)
@@ -23,6 +26,7 @@ def prepare_data(source=RAW, destination=PROCESSED):
         with duckdb.connect(config={"threads": 6, "memory_limit": "4GB"}) as db:
             clean_market(db, source, temp)
         temp.replace(destination)
+    logger.info("Данные сохранены в %s", destination)
 
 
 def clean_market(db, source, temp):
@@ -80,7 +84,7 @@ def clean_market(db, source, temp):
     clean.write_parquet(str(temp), compression="zstd")
     db.read_parquet(str(temp)).create_view("market")
     total = db.sql("SELECT count(*) FROM market").fetchall()[0][0]
-    print(f"После фильтров {n}, повторов VIN {n-total}, сохранено {total}")
+    logger.info("После фильтров %d, повторов VIN %d, сохранено %d", n, n-total, total)
     print(db.sql("""
         SELECT count(DISTINCT brand) AS brands, count(*) AS pairs,
                count_if(n=1) AS singletons FROM
@@ -93,6 +97,7 @@ def clean_market(db, source, temp):
 
 
 def main():
+    logging.basicConfig(level=logging.INFO)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--input", type=Path, default=RAW)
     parser.add_argument("--output", type=Path, default=PROCESSED)

@@ -5,9 +5,9 @@ from pathlib import Path
 import joblib
 import pandas as pd
 
-from catboost_model import FEATURES, NUMBERS
-from clarifications import choose_question
-from train import ARTIFACTS, SCENARIOS
+from car_price_ml.catboost_model import FEATURES, NUMBERS
+from car_price_ml.clarifications import choose_question
+from car_price_ml.train import ARTIFACTS, SCENARIOS
 
 
 RARE_MODEL_LIMIT = 5

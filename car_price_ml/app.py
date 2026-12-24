@@ -1,13 +1,15 @@
+import logging
 from pickle import PickleError
 
 from catboost import CatBoostError
 from flask import Flask, jsonify, render_template, request
 
-from import_cost import FX_CONFIG, calculate_import, load_exchange_rate
-from predict import ARTIFACTS, FormError, load_artifacts, predict_price
+from car_price_ml.import_cost import FX_CONFIG, calculate_import, load_exchange_rate
+from car_price_ml.predict import ARTIFACTS, FormError, load_artifacts, predict_price
 
 
-MISSING_MODEL = "Модель недоступна. Запустите python train.py и перезапустите сайт."
+logger = logging.getLogger(__name__)
+MISSING_MODEL = "Модель недоступна. Запустите python -m uv run car-train и перезапустите сайт."
 MISSING_RATE = "Настройки расчёта ввоза недоступны. Оценка в долларах остаётся доступной."
 
 
@@ -18,12 +20,15 @@ def create_app(artifacts_folder=ARTIFACTS, fx_config=FX_CONFIG):
     message = ""
     try:
         model, catalog = load_artifacts(artifacts_folder)
+        logger.info("Модель загружена, в каталоге %d пар", len(catalog["pairs"]))
     except (CatBoostError, OSError, ValueError, KeyError, EOFError, PickleError, ImportError, AttributeError, TypeError, OverflowError):
+        logger.exception("Не удалось загрузить модель из %s", artifacts_folder)
         message = MISSING_MODEL
 
     try:
         exchange_rate = load_exchange_rate(fx_config)
-    except (OSError, ValueError, KeyError, TypeError):
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        logger.warning("Не удалось загрузить курс из %s: %s", fx_config, error)
         exchange_rate = None
 
     # Собираю подсказки отдельно для каждой марки.
@@ -56,6 +61,7 @@ def create_app(artifacts_folder=ARTIFACTS, fx_config=FX_CONFIG):
         except FormError as error:
             return jsonify(errors=error.errors), 400
         except RuntimeError as error:
+            logger.warning("Не удалось оценить автомобиль: %s", error)
             return jsonify(message=str(error)), 422
 
         return jsonify(result)
@@ -75,8 +81,10 @@ def create_app(artifacts_folder=ARTIFACTS, fx_config=FX_CONFIG):
     return app
 
 
-app = create_app()
+def main():
+    logging.basicConfig(level=logging.INFO)
+    create_app().run()
 
 
 if __name__ == "__main__":
-    app.run()
+    main()
